@@ -182,8 +182,9 @@ assign USER_OUT = '1;
 
 wire acia_tx, acia_rts_n, acia_dtr_n;
 assign UART_TXD = dragon64 ? acia_tx : 1'b1;
-assign UART_RTS = dragon64 && !acia_rts_n;
-assign UART_DTR = dragon64 && !acia_dtr_n;
+// The Cyclone V HPS UART exposes active-low modem-control pins.
+assign UART_RTS = !dragon64 || acia_rts_n;
+assign UART_DTR = !dragon64 || acia_dtr_n;
 assign {SD_SCK, SD_MOSI, SD_CS} = 'Z;
 assign {SDRAM_DQ, SDRAM_A, SDRAM_BA, SDRAM_CLK, SDRAM_CKE, SDRAM_DQML, SDRAM_DQMH, SDRAM_nWE, SDRAM_nCAS, SDRAM_nRAS, SDRAM_nCS} = 'Z;
 assign {DDRAM_CLK, DDRAM_BURSTCNT, DDRAM_ADDR, DDRAM_DIN, DDRAM_BE, DDRAM_RD, DDRAM_WE} = '0;
@@ -563,7 +564,7 @@ dragoncoco dragoncoco(
   // input ps2_clk,
   // input ps2_dat,
   .uart_rx(UART_RXD),
-  .uart_cts_n(~UART_CTS),
+  .uart_cts_n(UART_CTS),
   .uart_tx(acia_tx),
   .uart_rts_n(acia_rts_n),
   .uart_dtr_n(acia_dtr_n),
