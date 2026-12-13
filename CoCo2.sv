@@ -223,8 +223,7 @@ assign VIDEO_ARY = (!ar) ? 13'd3 : 13'd9;
 `include "build_id_num.v"
 
 localparam CONF_STR = {
-	"CoCo2;;",
-	"UART9600:19200:4800:2400:1200:300;",
+	"CoCo2;UART9600:19200:4800:2400:1200:300;",
 	"-;",
 	"OE,Cart Slot,Cartridge,Disk;",
 	"-;",
