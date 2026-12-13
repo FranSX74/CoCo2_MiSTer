@@ -217,7 +217,7 @@ always_comb begin
      ram_cs:     cpu_din64 =  ram_dout;
      rom8_cs:    cpu_din64 =  rom8_64_1_2 ;
      romC_cs:    cpu_din64 =  romC_dout2;
-	  acia_cs:    cpu_din64 =  acia_dout;
+	  acia_cs:    cpu_din64 =  acia_read_data;
      pia_cs:     cpu_din64 =  pia_dout2;
      pia1_cs:    cpu_din64 =  pia1_dout2;
      io_cs:      cpu_din64 =  io_out;
@@ -773,7 +773,11 @@ dac dac(
 
 // The Dragon 64 ACIA uses a 1.8432 MHz crystal.
 wire [7:0] acia_dout;
+reg [7:0] acia_read_data;
 wire acia_clk_en;
+// The CPU consumes the byte at falling E. Keep the output after chip select drops.
+always @(posedge clk)
+    if (acia_cs && clk_E && cpu_rw) acia_read_data <= acia_dout;
 wire acia_reset = ~reset_n | ~dragon64;
 reg [1:0] acia_input_sync = 2'b11;
 reg [1:0] acia_cts_sync = 2'b11;
