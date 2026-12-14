@@ -61,6 +61,7 @@ module mc6809i
     input   nHALT,
     input   nRESET,
     input   nDMABREQ,
+    input   cpu6309,        // 1 = Hitachi 6309 instruction set, 0 = plain 6809
     output  [111:0] RegData
 );
 
@@ -119,6 +120,27 @@ reg     [15:0]          tmp;
 reg     [15:0]          addr;
 reg     [15:0]          ea;
 
+// HD6309 extra registers
+reg     [7:0]           e;
+reg     [7:0]           f;
+reg     [15:0]          v;
+reg     [7:0]           md;     // bit 7 /0 trap, bit 6 illegal trap, bit 1 FIRQ as IRQ, bit 0 native mode
+reg     [7:0]           m;      // 6309 immediate byte, bit-op postbyte, TFM data
+reg                     hpre;   // 6309: the byte before the address bytes was fetched
+reg     [5:0]           hcnt;   // 6309: cycle counter
+reg     [7:0]           hnext;  // 6309: state after CPUSTATE_H_WAIT
+reg                     htrap;  // 6309: SWI_START stacks for an illegal-op or /0 trap
+reg     [31:0]          hdq;    // 6309 divide: dividend shift register, then quotient
+reg     [16:0]          hdr;    // 6309 divide: partial remainder
+reg     [15:0]          hdv;    // 6309 divide: divisor (magnitude)
+reg     [4:0]           hdbits; // 6309 divide: quotient bits still to make
+reg                     hdns;   // 6309 divide: dividend was negative
+reg                     hdvs;   // 6309 divide: divisor was negative
+reg                     hdovf;  // 6309 divide: range overflow
+
+wire    [15:0]          w = {e, f};
+wire                    native = cpu6309 & md[0];
+
 
 // Debug ability to export register contents
 assign  RegData[7:0] = a;
@@ -146,6 +168,22 @@ reg     [7:0]           cc_nxt;
 reg     [15:0]          addr_nxt;
 reg     [15:0]          ea_nxt;
 reg     [15:0]          tmp_nxt;
+reg     [7:0]           e_nxt;
+reg     [7:0]           f_nxt;
+reg     [15:0]          v_nxt;
+reg     [7:0]           md_nxt;
+reg     [7:0]           m_nxt;
+reg                     hpre_nxt;
+reg     [5:0]           hcnt_nxt;
+reg     [7:0]           hnext_nxt;
+reg                     htrap_nxt;
+reg     [31:0]          hdq_nxt;
+reg     [16:0]          hdr_nxt;
+reg     [15:0]          hdv_nxt;
+reg     [4:0]           hdbits_nxt;
+reg                     hdns_nxt;
+reg                     hdvs_nxt;
+reg                     hdovf_nxt;
 
 reg                     BS_nxt;
 reg                     BA_nxt;
@@ -220,6 +258,7 @@ localparam INTTYPE_FIRQ     = 3'H2 ;
 localparam INTTYPE_SWI      = 3'H3 ;
 localparam INTTYPE_SWI2     = 3'H4 ;
 localparam INTTYPE_SWI3     = 3'H5 ;
+localparam INTTYPE_TRAP     = 3'H6 ;    // 6309 illegal instruction or division by zero
 
 reg [2:0] IntType;
 reg [2:0] IntType_nxt;
@@ -372,14 +411,31 @@ localparam CPUSTATE_SYNC_EXIT           =  7'd114;
 
 localparam CPUSTATE_INT_DONTCARE        =  7'd115;
 
+// HD6309 states
+localparam CPUSTATE_H_WAIT              =  8'd128;
+localparam CPUSTATE_H_QRD               =  8'd129;
+localparam CPUSTATE_H_QWR               =  8'd130;
+localparam CPUSTATE_H_QIMM              =  8'd131;
+localparam CPUSTATE_H_PSHW1             =  8'd132;
+localparam CPUSTATE_H_PSHW2             =  8'd133;
+localparam CPUSTATE_H_PULW1             =  8'd134;
+localparam CPUSTATE_H_PULW2             =  8'd135;
+localparam CPUSTATE_H_TFM_CHK           =  8'd136;
+localparam CPUSTATE_H_TFM_RD            =  8'd137;
+localparam CPUSTATE_H_TFM_NV            =  8'd138;
+localparam CPUSTATE_H_TFM_WR            =  8'd139;
+localparam CPUSTATE_H_DIV               =  8'd140;
+localparam CPUSTATE_H_RD2               =  8'd141;
+localparam CPUSTATE_H_IMM2              =  8'd142;
 
-reg     [6:0]    CpuState = CPUSTATE_RESET;
-reg     [6:0]    CpuState_nxt = CPUSTATE_RESET;
 
-reg     [6:0]    NextState = CPUSTATE_RESET;
-reg     [6:0]    NextState_nxt = CPUSTATE_RESET;
+reg     [7:0]    CpuState = CPUSTATE_RESET;
+reg     [7:0]    CpuState_nxt = CPUSTATE_RESET;
 
-wire    [6:0]    PostIllegalState;
+reg     [7:0]    NextState = CPUSTATE_RESET;
+reg     [7:0]    NextState_nxt = CPUSTATE_RESET;
+
+wire    [7:0]    PostIllegalState;
 
 // If we encounter something like an illegal addressing mode (an index mode that's illegal for instance)
 // What state should we go to?
@@ -513,7 +569,7 @@ begin
 end
 endgenerate
 
-wire [6:0] IllegalInstructionState;
+wire [7:0] IllegalInstructionState;
 generate
 if (ILLEGAL_INSTRUCTIONS=="IGNORE")
 begin : illegal_state
@@ -525,7 +581,7 @@ begin
 end
 else
 begin
-    assign IllegalInstructionState = 7'd0;
+    assign IllegalInstructionState = 8'd0;
 end
 endgenerate
 
@@ -641,6 +697,22 @@ begin
 			  tmp <= tmp_nxt;
 			  addr <= addr_nxt;
 			  ea <= ea_nxt;
+			  e <= e_nxt;
+			  f <= f_nxt;
+			  v <= v_nxt;
+			  md <= md_nxt;
+			  m <= m_nxt;
+			  hpre <= hpre_nxt;
+			  hcnt <= hcnt_nxt;
+			  hnext <= hnext_nxt;
+			  htrap <= htrap_nxt;
+			  hdq <= hdq_nxt;
+			  hdr <= hdr_nxt;
+			  hdv <= hdv_nxt;
+			  hdbits <= hdbits_nxt;
+			  hdns <= hdns_nxt;
+			  hdvs <= hdvs_nxt;
+			  hdovf <= hdovf_nxt;
 			  
 			  InstPage2 <= InstPage2_nxt;
 			  InstPage3 <= InstPage3_nxt;
@@ -947,20 +1019,26 @@ begin
 end
 endfunction
 
-wire    [2:0] ALU16Reg     =  ALU16RegFromInst(InstPage2, InstPage3, Inst1);
+wire    [2:0] ALU16Reg6809 =  ALU16RegFromInst(InstPage2, InstPage3, Inst1);
 
-localparam  ALUOP16_SUB        =  3'H0;
-localparam  ALUOP16_ADD        =  3'H1;
-localparam  ALUOP16_LD         =  3'H2;
-localparam  ALUOP16_CMP        =  3'H3;
-localparam  ALUOP16_LEA        =  3'H4;
-localparam  ALUOP16_INVALID    =  3'H7;
 
-function [3:0] ALU16OpFromInst(input   Page2, input   Page3, input   [7:0] inst);
-reg     [2:0] aluop;
+localparam  ALUOP16_SUB        =  4'H0;
+localparam  ALUOP16_ADD        =  4'H1;
+localparam  ALUOP16_LD         =  4'H2;
+localparam  ALUOP16_CMP        =  4'H3;
+localparam  ALUOP16_LEA        =  4'H4;
+localparam  ALUOP16_ADC        =  4'H5;    // 6309
+localparam  ALUOP16_SBC        =  4'H6;    // 6309
+localparam  ALUOP16_AND        =  4'H8;    // 6309 (BITD = AND without writeback)
+localparam  ALUOP16_OR         =  4'H9;    // 6309
+localparam  ALUOP16_EOR        =  4'HA;    // 6309
+localparam  ALUOP16_INVALID    =  4'HF;
+
+function [4:0] ALU16OpFromInst(input   Page2, input   Page3, input   [7:0] inst);
+reg     [3:0] aluop;
 reg     writeback;
 begin
-    aluop  =  3'b111;
+    aluop  =  4'b1111;
     writeback  =  1'b1;
     casex ({Page2, Page3, inst})
         10'b1010xx0011:         // 1083, 1093, 10A3, 10B3 CMPD
@@ -1015,14 +1093,55 @@ begin
 end
 endfunction
 
-wire    ALU16OpWriteback;
-wire    [2:0]  ALU16Opcode;
+wire    ALU16OpWriteback6809;
+wire    [3:0]  ALU16Opcode6809;
 
-assign  {ALU16OpWriteback, ALU16Opcode}    =  ALU16OpFromInst(InstPage2, InstPage3, Inst1);  
+assign  {ALU16OpWriteback6809, ALU16Opcode6809}    =  ALU16OpFromInst(InstPage2, InstPage3, Inst1);  
 
-wire    IsALU16Opcode  =  (ALU16Opcode != 3'b111);          
+// HD6309: 16-bit ops on page 2 rows 8x-Bx that use D or W.
+// Return {valid, writeback, op[3:0], reg[2:0]}
+localparam ALU16_REG_W =  3'd5;
+function [8:0] H16OpFromInst(input   Page2, input   [7:0] inst);
+reg     valid;
+reg     writeback;
+reg     [3:0] aluop;
+reg     [2:0] srcreg;
+begin
+    valid      =  Page2 & inst[7] & ~inst[6];
+    writeback  =  1'b1;
+    aluop      =  ALUOP16_INVALID;
+    srcreg     =  ALU16_REG_D;
+    case (inst[3:0])
+        4'H0: begin aluop = ALUOP16_SUB; srcreg = ALU16_REG_W; end                   // SUBW
+        4'H1: begin aluop = ALUOP16_CMP; srcreg = ALU16_REG_W; writeback = 1'b0; end // CMPW
+        4'H2: aluop = ALUOP16_SBC;                                                   // SBCD
+        4'H4: aluop = ALUOP16_AND;                                                   // ANDD
+        4'H5: begin aluop = ALUOP16_AND; writeback = 1'b0; end                       // BITD
+        4'H6: begin aluop = ALUOP16_LD;  srcreg = ALU16_REG_W; end                   // LDW
+        4'H8: aluop = ALUOP16_EOR;                                                   // EORD
+        4'H9: aluop = ALUOP16_ADC;                                                   // ADCD
+        4'HA: aluop = ALUOP16_OR;                                                    // ORD
+        4'HB: begin aluop = ALUOP16_ADD; srcreg = ALU16_REG_W; end                   // ADDW
+        default: valid = 1'b0;                                                       // 83 CMPD, 8C CMPY, 8E LDY: 6809 table
+    endcase
+    H16OpFromInst = {valid, writeback, aluop, srcreg};
+end
+endfunction
 
-function [23:0] ALU16Inst(input   [2:0] operation16, input   [15:0] a_arg, input   [15:0] b_arg, input   [7:0] cc_arg);
+wire    H16Valid;
+wire    H16Writeback;
+wire    [3:0] H16Opcode;
+wire    [2:0] H16Reg;
+assign  {H16Valid, H16Writeback, H16Opcode, H16Reg} = H16OpFromInst(InstPage2, Inst1);
+wire    UseH16 = cpu6309 & H16Valid;
+wire    [2:0] ALU16Reg     =  UseH16 ? H16Reg : ALU16Reg6809;
+
+wire    ALU16OpWriteback = UseH16 ? H16Writeback : ALU16OpWriteback6809;
+wire    [3:0]  ALU16Opcode = UseH16 ? H16Opcode : ALU16Opcode6809;
+
+wire    IsALU16Opcode  =  (ALU16Opcode != ALUOP16_INVALID);          
+
+function [23:0] ALU16Inst(input   [3:0] operation16, input   [15:0] a_arg, input   [15:0] b_arg, input   [7:0] cc_arg);
 reg     [7:0]    cc_out;
 reg     [15:0]   ALUFn;
 reg     carry;
@@ -1058,6 +1177,36 @@ begin
         begin
             ALUFn  =  a_arg;
         end
+
+        ALUOP16_ADC:
+        begin
+            {cc_out[CC_C_BIT], ALUFn} =  {1'b0, a_arg} + {1'b0, b_arg} + cc_arg[CC_C_BIT];
+            cc_out[CC_V_BIT]   =  (a_arg[15] & b_arg[15] & ~ALUFn[15]) | (~a_arg[15] & ~b_arg[15] & ALUFn[15]);
+        end
+
+        ALUOP16_SBC:
+        begin
+            {cc_out[CC_C_BIT], ALUFn} =  {1'b0, a_arg} - {1'b0, b_arg} - cc_arg[CC_C_BIT];
+            cc_out[CC_V_BIT]   =  (a_arg[15] & ~b_arg[15] & ~ALUFn[15]) | (~a_arg[15] & b_arg[15] & ALUFn[15]);
+        end
+
+        ALUOP16_AND:
+        begin
+            ALUFn  =  a_arg & b_arg;
+            cc_out[CC_V_BIT]   =  1'b0;
+        end
+
+        ALUOP16_OR:
+        begin
+            ALUFn  =  a_arg | b_arg;
+            cc_out[CC_V_BIT]   =  1'b0;
+        end
+
+        ALUOP16_EOR:
+        begin
+            ALUFn  =  a_arg ^ b_arg;
+            cc_out[CC_V_BIT]   =  1'b0;
+        end
         
         default:
             ALUFn = 16'H0000;
@@ -1070,7 +1219,7 @@ begin
 end
 endfunction
 
-reg     [2:0]   ALU16_OP;
+reg     [3:0]   ALU16_OP;
 reg     [15:0]  ALU16_A;
 reg     [15:0]  ALU16_B;
 reg     [7:0]   ALU16_CC;     
@@ -1678,6 +1827,481 @@ endfunction
 wire [15:0] EXGTFRRegA = EXGTFRRegister(D[7:4]);
 wire [15:0] EXGTFRRegB = EXGTFRRegister(D[3:0]);
 
+
+/////////////////////////////////////////////////////////////////////
+// HD6309 decode.  None of this has an effect when cpu6309 is 0.
+
+wire    Pg0 = ~InstPage2 & ~InstPage3;
+
+// Legal 6309 op-codes.  Anything else traps through vector $FFF0.
+function H6309Legal(input Page2, input Page3, input [7:0] inst);
+reg     [3:0] hi;
+reg     [3:0] lo;
+reg     ok;
+begin
+    hi = inst[7:4];
+    lo = inst[3:0];
+    ok = 1'b0;
+    if (~Page2 & ~Page3)
+    begin
+        case (hi)
+            4'H1:       ok = ~((lo == 4'H5) | (lo == 4'H8) | (lo == 4'HB));
+            4'H3:       ok = ~((lo == 4'H8) | (lo == 4'HE));
+            4'H4, 4'H5: ok = ~((lo == 4'H1) | (lo == 4'H2) | (lo == 4'H5) | (lo == 4'HB) | (lo == 4'HE));
+            4'H8, 4'HC: ok = ~((lo == 4'H7) | (lo == 4'HF));
+            default:    ok = 1'b1;
+        endcase
+    end
+    else if (Page2)
+    begin
+        case (hi)
+            4'H2:       ok = (lo != 4'H0);
+            4'H3:       ok = (lo <= 4'HB) | (lo == 4'HF);
+            4'H4:       ok = ~((lo == 4'H1) | (lo == 4'H2) | (lo == 4'H5) | (lo == 4'HB) | (lo == 4'HE));
+            4'H5:       ok = (lo == 4'H3) | (lo == 4'H4) | (lo == 4'H6) | (lo == 4'H9) | (lo == 4'HA) | (lo == 4'HC) | (lo == 4'HD) | (lo == 4'HF);
+            4'H8:       ok = ~((lo == 4'H7) | (lo == 4'HD) | (lo == 4'HF));
+            4'H9, 4'HA, 4'HB: ok = (lo != 4'HD);
+            4'HC:       ok = (lo == 4'HE);
+            4'HD, 4'HE, 4'HF: ok = (lo >= 4'HC);
+            default:    ok = 1'b0;
+        endcase
+    end
+    else
+    begin
+        case (hi)
+            4'H3:       ok = (lo != 4'HE);
+            4'H4, 4'H5: ok = (lo == 4'H3) | (lo == 4'HA) | (lo == 4'HC) | (lo == 4'HD) | (lo == 4'HF);
+            4'H8:       ok = (lo == 4'H0) | (lo == 4'H1) | (lo == 4'H3) | (lo == 4'H6) | (lo == 4'HB) | (lo >= 4'HC);
+            4'H9, 4'HA, 4'HB: ok = (lo == 4'H0) | (lo == 4'H1) | (lo == 4'H3) | (lo == 4'H6) | (lo == 4'H7) | (lo == 4'HB) | (lo >= 4'HC);
+            4'HC:       ok = (lo == 4'H0) | (lo == 4'H1) | (lo == 4'H6) | (lo == 4'HB);
+            4'HD, 4'HE, 4'HF: ok = (lo == 4'H0) | (lo == 4'H1) | (lo == 4'H6) | (lo == 4'H7) | (lo == 4'HB);
+            default:    ok = 1'b0;
+        endcase
+    end
+    H6309Legal = ok;
+end
+endfunction
+
+wire    HLegal = H6309Legal(InstPage2, InstPage3, Inst1);
+
+// 6309 instructions that FETCH_I2 runs itself (inherent, register and immediate forms)
+function HSpecialI2Inst(input Page2, input Page3, input [7:0] inst);
+begin
+    casex ({Page2, Page3, inst})
+        10'b00_0001_0100,       // 14       SEXW
+        10'b00_1100_1101,       // CD       LDQ #
+        10'b10_0011_0xxx,       // 1030-37  ADDR ... CMPR
+        10'b10_0011_10xx,       // 1038-3B  PSHSW, PULSW, PSHUW, PULUW
+        10'b10_010x_xxxx,       // 1040-5F  D and W inherent
+        10'b01_0011_10xx,       // 1138-3B  TFM
+        10'b01_0011_110x,       // 113C-3D  BITMD, LDMD
+        10'b01_010x_xxxx,       // 1140-5F  E and F inherent
+        10'b01_1000_11xx:       // 118D-8F  DIVD #, DIVQ #, MULD #  (118C CMPS is not here, see below)
+            HSpecialI2Inst = (inst != 8'H8C);
+        default:
+            HSpecialI2Inst = 1'b0;
+    endcase
+end
+endfunction
+
+wire    HSpecialI2 = cpu6309 & HSpecialI2Inst(InstPage2, InstPage3, Inst1);
+
+// OIM, AIM, EIM, TIM: an immediate byte comes before the address bytes
+wire    HInstIM    = Pg0 & ((Inst1[7:4] == 4'H0) | (Inst1[7:4] == 4'H6) | (Inst1[7:4] == 4'H7)) &
+                     ((Inst1[3:0] == 4'H1) | (Inst1[3:0] == 4'H2) | (Inst1[3:0] == 4'H5) | (Inst1[3:0] == 4'HB));
+// BAND ... STBT: a postbyte comes before the direct address byte
+wire    HInstBit   = InstPage3 & (Inst1[7:3] == 5'b00110);
+wire    HNeedsPre  = cpu6309 & (HInstIM | HInstBit);
+wire    HInstLDQ   = InstPage2 & ((Inst1 == 8'HDC) | (Inst1 == 8'HEC) | (Inst1 == 8'HFC));
+wire    HInstSTQ   = InstPage2 & ((Inst1 == 8'HDD) | (Inst1 == 8'HED) | (Inst1 == 8'HFD));
+wire    HInstDIVD  = InstPage3 & Inst1[7] & ~Inst1[6] & (Inst1[3:0] == 4'HD);
+wire    HInstDIVQ  = InstPage3 & Inst1[7] & ~Inst1[6] & (Inst1[3:0] == 4'HE);
+wire    HInstMULD  = InstPage3 & Inst1[7] & ~Inst1[6] & (Inst1[3:0] == 4'HF);
+wire    HMemSpecial = cpu6309 & (HInstIM | HInstBit | HInstLDQ | HInstSTQ | HInstDIVD | HInstDIVQ | HInstMULD);
+
+wire    [2:0] AddrModeTypeX = (cpu6309 & HInstBit) ? TYPE_DIRECT : AddrModeType;
+
+// 8-bit register of an 8-bit ALU op or store: 0 A, 1 B, 2 E, 3 F
+wire    [1:0] Tgt8 = (cpu6309 & InstPage3) ? {1'b1, Inst1[6]} : {1'b0, ~IsTargetRegA};
+wire    [7:0] Tgt8Val = (Tgt8 == 2'd0) ? a : (Tgt8 == 2'd1) ? b : (Tgt8 == 2'd2) ? e : f;
+wire    Is8BitInstX = cpu6309 ? (Pg0 ? Is8BitInst : (InstPage3 & IsALU8Set1(Inst1))) : Is8BitInst;
+wire    IsALU8Set1X = cpu6309 ? ((Pg0 | InstPage3) & IsALU8Set1(Inst1)) : IsALU8Set1(Inst1);
+wire    IsALU8Set0X = cpu6309 ? (Pg0 & IsALU8Set0(Inst1)) : IsALU8Set0(Inst1);
+wire    IsStore8X   = cpu6309 ? ((Pg0 | InstPage3) & IsStore8) : IsStore8;
+wire    [1:0] Store8Reg = {cpu6309 & InstPage3, Store8RegisterNum};
+localparam ST16_REG_W  =  3'd5;
+wire    HSTW        = cpu6309 & InstPage2 & ((Inst1 == 8'H97) | (Inst1 == 8'HA7) | (Inst1 == 8'HB7));
+wire    IsStore16X  = HSTW | (IsStore16 & ~(cpu6309 & InstPage3));
+wire    [2:0] StoreRegisterNumX = HSTW ? ST16_REG_W : StoreRegisterNum;
+
+// 6309 index modes: ,W [,W] n,W [n,W] ,W++ [,W++] ,--W [,--W]; E,R F,R W,R
+wire    IdxW  = cpu6309 & Inst2[7] & ((Inst2[4:0] == 5'H0F) | (Inst2[4:0] == 5'H10));
+wire    IdxE  = cpu6309 & Inst2[7] & (Inst2[3:0] == 4'H7);
+wire    IdxF  = cpu6309 & Inst2[7] & (Inst2[3:0] == 4'HA);
+wire    IdxWR = cpu6309 & Inst2[7] & (Inst2[3:0] == 4'HE);
+
+// 6309 register by TFR/EXG code.  8-bit registers read as two copies.
+function [15:0] HReg(input [3:0] code);
+begin
+    case (code)
+        4'H0: HReg = {a, b};
+        4'H1: HReg = x;
+        4'H2: HReg = y;
+        4'H3: HReg = u;
+        4'H4: HReg = s;
+        4'H5: HReg = pc_p1;     // used on the postbyte cycle, so PC is the next byte
+        4'H6: HReg = w;
+        4'H7: HReg = v;
+        4'H8: HReg = {a, a};
+        4'H9: HReg = {b, b};
+        4'HA: HReg = {cc, cc};
+        4'HB: HReg = {dp, dp};
+        4'HE: HReg = {e, e};
+        4'HF: HReg = {f, f};
+        default: HReg = 16'H0000;
+    endcase
+end
+endfunction
+
+// Source operand of a 16-bit ADDR...CMPR
+function [15:0] HRegRR16(input [3:0] code);
+begin
+    case (code)
+        4'H8, 4'H9: HRegRR16 = {a, b};
+        4'HA:       HRegRR16 = {8'H00, cc};
+        4'HB:       HRegRR16 = {dp, 8'H00};
+        4'HE, 4'HF: HRegRR16 = w;
+        4'HC, 4'HD: HRegRR16 = 16'H0000;
+        default:    HRegRR16 = HReg(code);
+    endcase
+end
+endfunction
+
+// Operand of an 8-bit ADDR...CMPR
+function [7:0] HRegRR8(input [3:0] code);
+begin
+    case (code)
+        4'H8:       HRegRR8 = a;
+        4'H9:       HRegRR8 = b;
+        4'HA:       HRegRR8 = cc;
+        4'HB:       HRegRR8 = dp;
+        4'HE:       HRegRR8 = e;
+        4'HF:       HRegRR8 = f;
+        4'HC, 4'HD: HRegRR8 = 8'H00;
+        default:    HRegRR8 = HReg(code) >> 0;
+    endcase
+end
+endfunction
+
+wire    [15:0] HRegA = HReg(D[7:4]);    // postbyte on the data bus
+wire    [15:0] HRegB = HReg(D[3:0]);
+wire    [15:0] HTfmSrc = HReg(Inst2[7:4]);
+wire    [15:0] HTfmDst = HReg(Inst2[3:0]);
+
+// 6309 16-bit ALU for the register and inherent ops.  Codes 0-7 follow ADDR...CMPR.
+localparam H16_ADD = 5'd0;
+localparam H16_ADC = 5'd1;
+localparam H16_SUB = 5'd2;
+localparam H16_SBC = 5'd3;
+localparam H16_AND = 5'd4;
+localparam H16_OR  = 5'd5;
+localparam H16_EOR = 5'd6;
+localparam H16_CMP = 5'd7;
+localparam H16_NEG = 5'd8;
+localparam H16_COM = 5'd9;
+localparam H16_LSR = 5'd10;
+localparam H16_ROR = 5'd11;
+localparam H16_ASR = 5'd12;
+localparam H16_LSL = 5'd13;
+localparam H16_ROL = 5'd14;
+localparam H16_DEC = 5'd15;
+localparam H16_INC = 5'd16;
+localparam H16_TST = 5'd17;
+localparam H16_CLR = 5'd18;
+
+// Inherent op nybble (as in NEGA ... CLRA) to H16 code
+function [4:0] H16Inh(input [3:0] lo);
+begin
+    case (lo)
+        4'H0: H16Inh = H16_NEG;
+        4'H3: H16Inh = H16_COM;
+        4'H4: H16Inh = H16_LSR;
+        4'H6: H16Inh = H16_ROR;
+        4'H7: H16Inh = H16_ASR;
+        4'H8: H16Inh = H16_LSL;
+        4'H9: H16Inh = H16_ROL;
+        4'HA: H16Inh = H16_DEC;
+        4'HC: H16Inh = H16_INC;
+        4'HD: H16Inh = H16_TST;
+        default: H16Inh = H16_CLR;
+    endcase
+end
+endfunction
+
+function [23:0] HALU16(input [4:0] op, input [15:0] a_arg, input [15:0] b_arg, input [7:0] cc_arg);
+reg     [7:0]  c;
+reg     [16:0] r;
+begin
+    c = cc_arg;
+    r = 17'H00000;
+    case (op)
+        H16_ADD: begin r = {1'b0, a_arg} + {1'b0, b_arg};                   c[CC_V_BIT] = a_arg[15] ^ b_arg[15] ^ r[15] ^ r[16]; c[CC_C_BIT] = r[16]; end
+        H16_ADC: begin r = {1'b0, a_arg} + {1'b0, b_arg} + cc_arg[CC_C_BIT]; c[CC_V_BIT] = a_arg[15] ^ b_arg[15] ^ r[15] ^ r[16]; c[CC_C_BIT] = r[16]; end
+        H16_SUB,
+        H16_CMP: begin r = {1'b0, a_arg} - {1'b0, b_arg};                   c[CC_V_BIT] = a_arg[15] ^ b_arg[15] ^ r[15] ^ r[16]; c[CC_C_BIT] = r[16]; end
+        H16_SBC: begin r = {1'b0, a_arg} - {1'b0, b_arg} - cc_arg[CC_C_BIT]; c[CC_V_BIT] = a_arg[15] ^ b_arg[15] ^ r[15] ^ r[16]; c[CC_C_BIT] = r[16]; end
+        H16_AND: begin r[15:0] = a_arg & b_arg; c[CC_V_BIT] = 1'b0; end
+        H16_OR:  begin r[15:0] = a_arg | b_arg; c[CC_V_BIT] = 1'b0; end
+        H16_EOR: begin r[15:0] = a_arg ^ b_arg; c[CC_V_BIT] = 1'b0; end
+        H16_NEG: begin r[15:0] = 16'H0000 - a_arg; c[CC_V_BIT] = (a_arg == 16'H8000); c[CC_C_BIT] = (a_arg != 16'H0000); end
+        H16_COM: begin r[15:0] = ~a_arg; c[CC_V_BIT] = 1'b0; c[CC_C_BIT] = 1'b1; end
+        H16_LSR: begin r[15:0] = {1'b0, a_arg[15:1]};             c[CC_C_BIT] = a_arg[0]; end
+        H16_ROR: begin r[15:0] = {cc_arg[CC_C_BIT], a_arg[15:1]}; c[CC_C_BIT] = a_arg[0]; end
+        H16_ASR: begin r[15:0] = {a_arg[15], a_arg[15:1]};        c[CC_C_BIT] = a_arg[0]; end
+        H16_LSL: begin r[15:0] = {a_arg[14:0], 1'b0};             c[CC_C_BIT] = a_arg[15]; c[CC_V_BIT] = a_arg[15] ^ a_arg[14]; end
+        H16_ROL: begin r[15:0] = {a_arg[14:0], cc_arg[CC_C_BIT]}; c[CC_C_BIT] = a_arg[15]; c[CC_V_BIT] = a_arg[15] ^ a_arg[14]; end
+        H16_DEC: begin r[15:0] = a_arg - 16'H0001; c[CC_V_BIT] = (a_arg == 16'H8000); end
+        H16_INC: begin r[15:0] = a_arg + 16'H0001; c[CC_V_BIT] = (a_arg == 16'H7FFF); end
+        H16_TST: begin r[15:0] = a_arg; c[CC_V_BIT] = 1'b0; end
+        default: begin r[15:0] = 16'H0000; c[CC_V_BIT] = 1'b0; c[CC_C_BIT] = 1'b0; end   // CLR
+    endcase
+    c[CC_N_BIT] = r[15];
+    c[CC_Z_BIT] = (r[15:0] == 16'H0000);
+    HALU16 = {c, r[15:0]};
+end
+endfunction
+
+// 8-bit ALU op of ADDR...CMPR
+function [4:0] H8RROp(input [2:0] op);
+begin
+    case (op)
+        3'd0: H8RROp = ALUOP_ADD;
+        3'd1: H8RROp = ALUOP_ADC;
+        3'd2: H8RROp = ALUOP_SUB;
+        3'd3: H8RROp = ALUOP_SBC;
+        3'd4: H8RROp = ALUOP_AND;
+        3'd5: H8RROp = ALUOP_OR;
+        3'd6: H8RROp = ALUOP_EOR;
+        default: H8RROp = ALUOP_CMP;
+    endcase
+end
+endfunction
+
+reg     [23:0] hal;     // 6309 16-bit ALU result {cc, value}
+reg     [31:0] hprod;   // MULD product
+reg     [16:0] hrem2;   // divide step: shifted remainder
+reg     [15:0] hq16;    // divide result helpers
+reg     [31:0] hq32;
+reg     [15:0] hrm16;
+reg     [7:0]  hbitreg; // bit op: register value
+reg            hbit;    // bit op: result bit
+
+// Write a 6309 register by TFR/EXG code.  An 8-bit register takes the high
+// byte (A, DP, E) or the low byte (B, CC, F) of a 16-bit value.
+task HRegWrite(input [3:0] code, input [15:0] val);
+begin
+    case (code)
+        4'H0: {a_nxt, b_nxt} = val;
+        4'H1: x_nxt  = val;
+        4'H2: y_nxt  = val;
+        4'H3: u_nxt  = val;
+        4'H4: s_nxt  = val;
+        4'H5: pc_nxt = val;
+        4'H6: {e_nxt, f_nxt} = val;
+        4'H7: v_nxt  = val;
+        4'H8: a_nxt  = val[15:8];
+        4'H9: b_nxt  = val[7:0];
+        4'HA: cc_nxt = val[7:0];
+        4'HB: dp_nxt = val[15:8];
+        4'HE: e_nxt  = val[15:8];
+        4'HF: f_nxt  = val[7:0];
+        default: begin end
+    endcase
+end
+endtask
+
+task HWr8(input [7:0] val);
+begin
+    case (Tgt8)
+        2'd0: a_nxt = val;
+        2'd1: b_nxt = val;
+        2'd2: e_nxt = val;
+        default: f_nxt = val;
+    endcase
+end
+endtask
+
+// D and W (p3 = 0) or E and F (p3 = 1) inherent ops: NEGD ... CLRW, COME ... CLRF
+task HInhDWEF(input p3, input [7:0] op);
+begin
+    if (~p3)
+    begin
+        hal = HALU16(H16Inh(op[3:0]), op[4] ? w : {a, b}, 16'H0000, cc);
+        cc_nxt = hal[23:16];
+        if (op[3:0] != 4'HD)
+        begin
+            if (op[4])
+                {e_nxt, f_nxt} = hal[15:0];
+            else
+                {a_nxt, b_nxt} = hal[15:0];
+        end
+    end
+    else
+    begin
+        ALU_OP = {1'b0, op[3:0]};
+        ALU_A  = op[4] ? f : e;
+        ALU_CC = cc;
+        cc_nxt = ALU[15:8];
+        if (op[3:0] != 4'HD)
+        begin
+            if (op[4])
+                f_nxt = ALU[7:0];
+            else
+                e_nxt = ALU[7:0];
+        end
+    end
+end
+endtask
+
+// 6309 native mode: one-cycle page 0 op-codes (and RTS, SYNC, which skip the dead cycle)
+function HNat1(input [7:0] op);
+begin
+    case (op)
+        8'H12, 8'H13, 8'H19, 8'H1D, 8'H39, 8'H3A: HNat1 = 1'b1;
+        default: HNat1 = (op[7:5] == 3'b010) & H6309Legal(1'b0, 1'b0, op);
+    endcase
+end
+endfunction
+
+// 6309 native mode: two-cycle page 2 and page 3 inherent op-codes
+function HNat2(input p2, input p3, input [7:0] op);
+begin
+    HNat2 = (op[7:5] == 3'b010) & H6309Legal(p2, p3, op) & ~(p3 & (op[3:0] == 4'HD));
+end
+endfunction
+
+// 6309 native mode: NOP, DAA, SEX, ABX and the A and B inherent ops in one cycle
+task HInh0(input [7:0] op);
+reg [5:0] aop;
+begin
+    aop = 6'H00;
+    case (op)
+        8'H12: begin end
+        8'H19:
+        begin
+            if ( ((cc[CC_C_BIT]) || (a[7:4] > 4'H9)) ||
+                 ((a[7:4] > 4'H8) && (a[3:0] > 4'H9)) )
+                tmp_nxt[7:4] = 4'H6;
+            else
+                tmp_nxt[7:4] = 4'H0;
+            if ((cc[CC_H_BIT]) || (a[3:0] > 4'H9))
+                tmp_nxt[3:0] = 4'H6;
+            else
+                tmp_nxt[3:0] = 4'H0;
+            {tmp_nxt[8], a_nxt} = {1'b0, a} + tmp_nxt[7:0];
+            cc_nxt[CC_C_BIT] = cc_nxt[CC_C_BIT] | tmp_nxt[8];
+            cc_nxt[CC_N_BIT] = a_nxt[7];
+            cc_nxt[CC_Z_BIT] = (a_nxt == 8'H00);
+            cc_nxt[CC_V_BIT] = a_nxt[7] ^ cc_nxt[CC_C_BIT];   // V as measured on real CPUs (XRoar)
+        end
+        8'H1D:
+        begin
+            a_nxt = {8{b[7]}};
+            cc_nxt[CC_N_BIT] = b[7];
+            cc_nxt[CC_Z_BIT] = (b == 8'H00);
+        end
+        8'H3A:
+            x_nxt = x + b;
+        default:
+        begin
+            aop    = ALUOpFromInst(op);
+            ALU_OP = aop[4:0];
+            ALU_A  = IsRegA(op) ? a : b;
+            ALU_CC = cc;
+            cc_nxt = ALU[15:8];
+            if (aop[5])
+            begin
+                if (IsRegA(op))
+                    a_nxt = ALU[7:0];
+                else
+                    b_nxt = ALU[7:0];
+            end
+        end
+    endcase
+end
+endtask
+
+// Start DIVD (q = 0, 8-bit divisor) or DIVQ (q = 1, 16-bit divisor)
+task HDivStart(input q, input [15:0] dvsr);
+reg     [31:0] n;
+reg     [15:0] dv;
+reg            ns;
+reg            vs;
+reg            ovf;
+begin
+    n   = 32'H00000000;
+    dv  = 16'H0000;
+    ns  = 1'b0;
+    vs  = 1'b0;
+    ovf = 1'b0;
+    if (q ? (dvsr == 16'H0000) : (dvsr[7:0] == 8'H00))
+    begin
+        // Division by zero: trap after 3 cycles
+        md_nxt[7] = 1'b1;
+        cc_nxt[CC_N_BIT] = 1'b0;
+        cc_nxt[CC_V_BIT] = 1'b0;
+        cc_nxt[CC_Z_BIT] = 1'b1;
+        htrap_nxt = 1'b1;
+        hcnt_nxt  = 6'd3;
+        hnext_nxt = CPUSTATE_SWI_START;
+        CpuState_nxt = CPUSTATE_H_WAIT;
+    end
+    else
+    begin
+        ns  = a[7];
+        vs  = q ? dvsr[15] : dvsr[7];
+        n   = q ? ({a, b, e, f}) : {16'H0000, a, b};
+        if (ns)
+            n = q ? (32'H0 - n) : {16'H0000, 16'H0 - n[15:0]};
+        dv  = q ? dvsr : {8'H00, dvsr[7:0]};
+        if (vs)
+            dv = q ? (16'H0 - dv) : {8'H00, 8'H0 - dv[7:0]};
+        if (ns)
+        begin
+            if (q)
+                {a_nxt, b_nxt, e_nxt, f_nxt} = n;
+            else
+                {a_nxt, b_nxt} = n[15:0];
+        end
+        ovf = q ? (n[31:16] >= dv) : (n[15:8] >= dv[7:0]);
+        hdns_nxt  = ns;
+        hdvs_nxt  = vs;
+        hdovf_nxt = ovf;
+        hdv_nxt   = dv;
+        hdr_nxt   = q ? {1'b0, n[31:16]} : {9'H000, n[15:8]};
+        hdq_nxt   = q ? {n[15:0], 16'H0000} : {n[7:0], 24'H000000};
+        if (ovf)
+        begin
+            // Range overflow: flags only
+            cc_nxt[CC_N_BIT] = ns;
+            cc_nxt[CC_Z_BIT] = 1'b0;
+            cc_nxt[CC_V_BIT] = 1'b1;
+            cc_nxt[CC_C_BIT] = 1'b0;
+            hdbits_nxt = 5'd0;
+            hcnt_nxt  = 6'd9 + ns + vs;
+            hnext_nxt = CPUSTATE_FETCH_I1;
+            CpuState_nxt = CPUSTATE_H_WAIT;
+        end
+        else
+        begin
+            hdbits_nxt = q ? 5'd16 : 5'd8;
+            hcnt_nxt  = (q ? 6'd30 : 6'd21) + ns + vs;
+            CpuState_nxt = CPUSTATE_H_DIV;
+        end
+    end
+end
+endtask
+
 // CPU state machine
 always @(*)
 begin
@@ -1714,13 +2338,37 @@ begin
     pc_nxt     =  pc;
     tmp_nxt    =  tmp;
     ea_nxt     =  ea;
+    hal        =  24'H000000;
+    hprod      =  32'H00000000;
+    hrem2      =  17'H00000;
+    hq16       =  16'H0000;
+    hq32       =  32'H00000000;
+    hrm16      =  16'H0000;
+    hbitreg    =  8'H00;
+    hbit       =  1'b0;
+    e_nxt      =  e;
+    f_nxt      =  f;
+    v_nxt      =  v;
+    md_nxt     =  md;
+    m_nxt      =  m;
+    hpre_nxt   =  hpre;
+    hcnt_nxt   =  hcnt;
+    hnext_nxt  =  hnext;
+    htrap_nxt  =  htrap;
+    hdq_nxt    =  hdq;
+    hdr_nxt    =  hdr;
+    hdv_nxt    =  hdv;
+    hdbits_nxt =  hdbits;
+    hdns_nxt   =  hdns;
+    hdvs_nxt   =  hdvs;
+    hdovf_nxt  =  hdovf;
     
     ALU_A      =  8'H00;
     ALU_B      =  8'H00;
     ALU_CC     =  8'H00;
     ALU_OP     =  5'H00;
     
-    ALU16_OP   =  3'H0;
+    ALU16_OP   =  4'H0;
     ALU16_A    =  16'H0000;
     ALU16_B    =  16'H0000;
     ALU16_CC   =  8'H00;
@@ -1748,6 +2396,7 @@ begin
         u_nxt      =  0;
         cc_nxt     =  CC_F | CC_I; // reset disables interrupts
         dp_nxt     =  0;
+        md_nxt     =  0;        // 6309: emulation mode, FIRQ normal
         ea_nxt     =  16'HFFFF;
         
         RnWOut     =  1;        // read
@@ -1807,8 +2456,10 @@ begin
             addr_nxt       =  pc;   // Set the address bus for the next instruction, first byte
             pc_nxt =  pc_p1;
             RnWOut =  1;            // Set for a READ
-            Inst1_nxt  =  MappedInstruction;
+            Inst1_nxt  =  cpu6309 ? D : MappedInstruction;
             InstPage2_nxt  =  0;
+            hpre_nxt   =  1'b0;
+            htrap_nxt  =  1'b0;
             InstPage3_nxt  =  0;
             
             // New instruction fetch; service interrupts pending
@@ -1829,6 +2480,26 @@ begin
                 pc_nxt = pc; 
                 rAVMA = 1'b1;                
                 CpuState_nxt = CPUSTATE_IRQ_START;
+            end
+
+            // 6309 native mode: one-byte op-codes without the dead cycle
+            else if (native & HNat1(D))
+            begin
+                rAVMA = 1'b1;
+                if (D == OPCODE_INH_RTS)
+                    CpuState_nxt = CPUSTATE_RTS_HI;
+                else if (D == OPCODE_INH_SYNC)
+                begin
+                    rLIC = 1'b1;
+                    rAVMA = 1'b0;
+                    CpuState_nxt = CPUSTATE_SYNC;
+                end
+                else
+                begin
+                    HInh0(D);
+                    rLIC = 1'b1;
+                    CpuState_nxt = CPUSTATE_FETCH_I1;
+                end
             end
             
             // The actual 1st byte checks
@@ -1857,7 +2528,7 @@ begin
         addr_nxt   =  pc;            // Set the address bus for the next instruction, first byte
         pc_nxt     =  pc_p1;
         RnWOut     =  1;            // Set for a READ
-        Inst1_nxt  =  MappedInstruction;
+        Inst1_nxt  =  cpu6309 ? D : MappedInstruction;
 
         if (Inst1_nxt == 8'H10)         // Page 2  Note, like the 6809, $10 $10 $10 $10 has the same effect as a single $10.
         begin
@@ -1872,6 +2543,14 @@ begin
                 InstPage3_nxt  =  1;
             rAVMA = 1'b1;
             CpuState_nxt   =  CPUSTATE_FETCH_I1V2;
+        end
+        else if (native & HNat2(InstPage2, InstPage3, D))
+        begin
+            // 6309 native mode: D, W, E and F inherent ops in two cycles
+            HInhDWEF(InstPage3, D);
+            rLIC = 1'b1;
+            rAVMA = 1'b1;
+            CpuState_nxt = CPUSTATE_FETCH_I1;
         end
         else
         begin
@@ -1889,7 +2568,132 @@ begin
         rAVMA = 1'b1;
         CpuState_nxt   =  CPUSTATE_FETCH_I1;
 
-        if (IsIllegalInstruction)           // Skip illegal instructions
+        if (cpu6309 & ~HLegal)
+        begin
+            // 6309 illegal instruction trap: stack all, vector $FFF0
+            pc_nxt     =  pc;
+            md_nxt[6]  =  1'b1;
+            htrap_nxt  =  1'b1;
+            hcnt_nxt   =  6'd1;
+            hnext_nxt  =  CPUSTATE_SWI_START;
+            rAVMA = 1'b0;
+            CpuState_nxt = CPUSTATE_H_WAIT;
+        end
+        else if (HNeedsPre & ~hpre)
+        begin
+            // Immediate byte of OIM/AIM/EIM/TIM or postbyte of a bit op; the address comes next
+            m_nxt      =  D[7:0];
+            hpre_nxt   =  1'b1;
+            CpuState_nxt = CPUSTATE_FETCH_I2;
+        end
+        else if (HSpecialI2)
+        begin
+            casex ({InstPage2, InstPage3, Inst1})
+                10'b00_0001_0100:       // SEXW
+                begin
+                    pc_nxt = pc;
+                    {a_nxt, b_nxt} = {16{e[7]}};
+                    cc_nxt[CC_N_BIT] = e[7];
+                    cc_nxt[CC_Z_BIT] = (w == 16'H0000);
+                    hcnt_nxt  = 6'd2;
+                    hnext_nxt = CPUSTATE_FETCH_I1;
+                    rAVMA = 1'b0;
+                    CpuState_nxt = CPUSTATE_H_WAIT;
+                end
+                10'b00_1100_1101:       // LDQ #
+                begin
+                    a_nxt = D[7:0];
+                    hcnt_nxt = 6'd3;
+                    CpuState_nxt = CPUSTATE_H_QIMM;
+                end
+                10'b10_0011_0xxx:       // ADDR, ADCR, SUBR, SBCR, ANDR, ORR, EORR, CMPR
+                begin
+                    if (~D[3])
+                    begin
+                        hal = HALU16({2'b00, Inst1[2:0]}, HReg(D[3:0]), HRegRR16(D[7:4]), cc);
+                        cc_nxt = hal[23:16];
+                        if (Inst1[2:0] != 3'd7)
+                            HRegWrite(D[3:0], hal[15:0]);
+                    end
+                    else
+                    begin
+                        ALU_OP = H8RROp(Inst1[2:0]);
+                        ALU_A  = HRegRR8(D[3:0]);
+                        ALU_B  = HRegRR8(D[7:4]);
+                        ALU_CC = cc;
+                        cc_nxt = ALU[15:8];
+                        if (Inst1[2:0] != 3'd7)
+                            HRegWrite(D[3:0], {ALU[7:0], ALU[7:0]});
+                    end
+                    hcnt_nxt  = 6'd1;
+                    hnext_nxt = CPUSTATE_FETCH_I1;
+                    rAVMA = 1'b0;
+                    CpuState_nxt = CPUSTATE_H_WAIT;
+                end
+                10'b10_0011_10xx:       // PSHSW, PULSW, PSHUW, PULUW
+                begin
+                    pc_nxt = pc;
+                    hcnt_nxt  = 6'd1;
+                    hnext_nxt = Inst1[0] ? CPUSTATE_H_PULW1 : CPUSTATE_H_PSHW1;
+                    rAVMA = 1'b0;
+                    CpuState_nxt = CPUSTATE_H_WAIT;
+                end
+                10'b10_010x_xxxx:       // D and W inherent ops
+                begin
+                    pc_nxt = pc;
+                    HInhDWEF(1'b0, Inst1);
+                    rLIC = 1'b1;
+                end
+                10'b01_0011_10xx:       // TFM
+                begin
+                    hcnt_nxt = (D[7:4] > 4'H4 || D[3:0] > 4'H4) ? 6'd3 : 6'd2;
+                    hnext_nxt = (D[7:4] > 4'H4 || D[3:0] > 4'H4) ? CPUSTATE_SWI_START : CPUSTATE_H_TFM_CHK;
+                    htrap_nxt = (D[7:4] > 4'H4 || D[3:0] > 4'H4);
+                    cc_nxt[CC_Z_BIT] = 1'b0;
+                    rAVMA = 1'b0;
+                    CpuState_nxt = CPUSTATE_H_WAIT;
+                end
+                10'b01_0011_1100:       // BITMD
+                begin
+                    cc_nxt[CC_Z_BIT] = ((md & D[7:0] & 8'HC0) == 8'H00);
+                    md_nxt = md & ~(D[7:0] & 8'HC0);
+                    hcnt_nxt  = 6'd1;
+                    hnext_nxt = CPUSTATE_FETCH_I1;
+                    rAVMA = 1'b0;
+                    CpuState_nxt = CPUSTATE_H_WAIT;
+                end
+                10'b01_0011_1101:       // LDMD
+                begin
+                    md_nxt[1:0] = D[1:0];
+                    hcnt_nxt  = 6'd2;
+                    hnext_nxt = CPUSTATE_FETCH_I1;
+                    rAVMA = 1'b0;
+                    CpuState_nxt = CPUSTATE_H_WAIT;
+                end
+                10'b01_010x_xxxx:       // E and F inherent ops
+                begin
+                    pc_nxt = pc;
+                    HInhDWEF(1'b1, Inst1);
+                    if ((Inst1[3:0] != 4'HD) | native)
+                        rLIC = 1'b1;
+                    else
+                    begin
+                        hcnt_nxt  = 6'd1;
+                        hnext_nxt = CPUSTATE_FETCH_I1;
+                        rAVMA = 1'b0;
+                        CpuState_nxt = CPUSTATE_H_WAIT;
+                    end
+                end
+                10'b01_1000_1101:       // DIVD #
+                    HDivStart(1'b0, {8'H00, D[7:0]});
+                default:                // DIVQ #, MULD #: low byte next
+                begin
+                    tmp_nxt[15:8] = D[7:0];
+                    CpuState_nxt = CPUSTATE_H_IMM2;
+                end
+            endcase
+        end
+        else if (IsIllegalInstruction)           // Skip illegal instructions
         begin
             
             rAVMA = 1'b1;
@@ -1899,7 +2703,7 @@ begin
         else
         begin
             // First byte Decode for this stage
-            case (AddrModeType)
+            case (AddrModeTypeX)
                 TYPE_INDEXED:
                 begin
                     rAVMA = 1'b1;
@@ -1918,6 +2722,18 @@ begin
                     ea_nxt =  {dp, Inst2_nxt};
                     rAVMA = 1'b0;
                     CpuState_nxt   =  CPUSTATE_DIRECT_DONTCARE;
+                    if (native)     // 6309 native mode: no dead cycle
+                    begin
+                        rAVMA = 1'b1;
+                        if (IsJMP(Inst1))
+                        begin
+                            pc_nxt = {dp, Inst2_nxt};
+                            rLIC = 1'b1;
+                            CpuState_nxt = CPUSTATE_FETCH_I1;
+                        end
+                        else
+                            CpuState_nxt = CPUSTATE_ALU_EA;
+                    end
                 end
                 
                 TYPE_INHERENT:
@@ -1950,6 +2766,7 @@ begin
 
                         cc_nxt[CC_N_BIT] = a_nxt[7];
                         cc_nxt[CC_Z_BIT] = (a_nxt == 8'H00);
+                        cc_nxt[CC_V_BIT] = a_nxt[7] ^ cc_nxt[CC_C_BIT];   // V as measured on real CPUs (XRoar)
                         rLIC = 1'b1; // Instruction done!
                         rAVMA = 1'b1;
                         CpuState_nxt = CPUSTATE_FETCH_I1;    
@@ -1959,6 +2776,18 @@ begin
                         CpuState_nxt = CPUSTATE_SYNC;
                         rLIC = 1'b1;
                         rAVMA = 1'b0;
+                    end
+                    else if (Inst1 == OPCODE_INH_MUL & native)
+                    begin
+                        // 6309 native mode: 10 cycles
+                        {a_nxt, b_nxt} = a * b;
+                        cc_nxt[CC_Z_BIT] = ((a * b) == 16'H0000);
+                        hal[15:0] = a * b;
+                        cc_nxt[CC_C_BIT] = hal[7];
+                        hcnt_nxt  = 6'd8;
+                        hnext_nxt = CPUSTATE_FETCH_I1;
+                        rAVMA = 1'b0;
+                        CpuState_nxt = CPUSTATE_H_WAIT;
                     end
                     else if (Inst1 == OPCODE_INH_MUL)
                     begin
@@ -1996,7 +2825,8 @@ begin
                         a_nxt = {8{b[7]}};
                         cc_nxt[CC_N_BIT] = b[7];
                         cc_nxt[CC_Z_BIT] = {b == 8'H00};
-                        cc_nxt[CC_V_BIT] = 1'b0;
+                        if (~cpu6309)
+                            cc_nxt[CC_V_BIT] = 1'b0;     // the 6309 keeps V (XRoar)
                         rLIC = 1'b1; // Instruction done!
                         rAVMA = 1'b1;
                         CpuState_nxt = CPUSTATE_FETCH_I1;
@@ -2010,22 +2840,14 @@ begin
                     else
                     begin
                         ALU_OP =  ALU8Op; 
-                        if (IsTargetRegA)
-                            ALU_A  =  a;
-                        else
-                            ALU_A  =  b;
+                        ALU_A  =  Tgt8Val;
                         
                         ALU_B  =  0;
                         ALU_CC =  cc;
                         cc_nxt =  ALU[15:8];
                         
                         if (ALU8Writeback)
-                        begin
-                            if (IsTargetRegA)
-                                a_nxt  =  ALU[7:0];
-                            else
-                                b_nxt  =  ALU[7:0];
-                        end
+                            HWr8(ALU[7:0]);
                         rLIC = 1'b1; // Instruction done!
                         rAVMA = 1'b1;
                         CpuState_nxt = CPUSTATE_FETCH_I1;  
@@ -2043,14 +2865,16 @@ begin
                             pc_nxt = pc_p1;
                             cc_nxt = cc & D; //cc_nxt & Inst2_nxt;
                             rAVMA = 1'b1;
-                            CpuState_nxt = CPUSTATE_CC_DONTCARE;
+                            rLIC = native;
+                            CpuState_nxt = native ? CPUSTATE_FETCH_I1 : CPUSTATE_CC_DONTCARE;
                         end
                         else if (Inst1 == OPCODE_IMM_ORCC)
                         begin
                             pc_nxt = pc_p1;
                             cc_nxt = cc | D; //cc_nxt | Inst2_nxt;
                             rAVMA = 1'b1;
-                            CpuState_nxt = CPUSTATE_CC_DONTCARE;
+                            rLIC = native;
+                            CpuState_nxt = native ? CPUSTATE_FETCH_I1 : CPUSTATE_CC_DONTCARE;
                         end
                         else if ( (Inst1 == OPCODE_IMM_PSHS) | (Inst1 == OPCODE_IMM_PSHU) )
                         begin
@@ -2079,6 +2903,9 @@ begin
                         begin
                             // The second byte lists the registers; Top nybble is reg #1, bottom is reg #2.
 
+                            if (cpu6309)
+                                HRegWrite(D[3:0], HRegA);
+                            else
                             case (Inst2_nxt[3:0])
                                 EXGTFR_REG_D:
                                     {a_nxt,b_nxt}  =  EXGTFRRegA;
@@ -2105,13 +2932,20 @@ begin
                                 end
                             endcase                          
                             rAVMA = 1'b0;
-                            CpuState_nxt   =  CPUSTATE_TFR_DONTCARE1;
+                            CpuState_nxt   =  native ? CPUSTATE_TFR_DONTCARE3 : CPUSTATE_TFR_DONTCARE1;
                             
                         end
                         else if (Inst1 == OPCODE_IMM_EXG)
                         begin
                             // The second byte lists the registers; Top nybble is reg #1, bottom is reg #2.
                               
+                            if (cpu6309)
+                            begin
+                                HRegWrite(D[7:4], HRegB);
+                                HRegWrite(D[3:0], HRegA);
+                            end
+                            else
+                            begin
                             case (Inst2_nxt[7:4])
                                 EXGTFR_REG_D:
                                     {a_nxt,b_nxt}  =  EXGTFRRegB;
@@ -2162,30 +2996,23 @@ begin
                                 begin
                                 end
                             endcase                               
+                            end
                             rAVMA = 1'b0;
-                            CpuState_nxt   =  CPUSTATE_EXG_DONTCARE1;  
+                            CpuState_nxt   =  native ? CPUSTATE_EXG_DONTCARE4 : CPUSTATE_EXG_DONTCARE1;  
                         end
                     end
                     // Determine if this is an 8-bit ALU operation.
-                    else if (Is8BitInst)
+                    else if (Is8BitInstX)
                     begin
                         ALU_OP =  ALU8Op;     
-                        if (IsTargetRegA)
-                            ALU_A  =  a;
-                        else
-                            ALU_A  =  b;
+                        ALU_A  =  Tgt8Val;
                         
                         ALU_B  =  Inst2_nxt;
                         ALU_CC =  cc;
                         cc_nxt =  ALU[15:8];
                         
                         if (ALU8Writeback)
-                        begin
-                            if (IsTargetRegA)
-                                a_nxt  =  ALU[7:0];
-                            else
-                                b_nxt  =  ALU[7:0];
-                        end
+                            HWr8(ALU[7:0]);
                         rLIC = 1'b1; // Instruction done!               
                         rAVMA = 1'b1;
                         CpuState_nxt   =  CPUSTATE_FETCH_I1;
@@ -2255,7 +3082,21 @@ begin
     CPUSTATE_LBRA_DONTCARE:
     begin
         addr_nxt       =  16'HFFFF;
-        if ( TakeBranch )
+        if ( TakeBranch & native )
+        begin
+            // 6309 native mode: one dead cycle less
+            tmp_nxt    =  pc;
+            pc_nxt     =  pc + {Inst2[7:0], Inst3[7:0]};
+            rAVMA = 1'b1;
+            if (Inst1 == INST_LBSR)
+                CpuState_nxt   =  CPUSTATE_BSR_DONTCARE2;
+            else
+            begin
+                rLIC = 1'b1;
+                CpuState_nxt   =  CPUSTATE_FETCH_I1;
+            end
+        end
+        else if ( TakeBranch )
         begin
             rAVMA = 1'b0;
             CpuState_nxt   =  CPUSTATE_LBRA_DONTCARE2;
@@ -2279,7 +3120,7 @@ begin
             if (Inst1 == INST_BSR)
             begin
                 rAVMA = 1'b1;
-                CpuState_nxt   =  CPUSTATE_BSR_DONTCARE1;
+                CpuState_nxt   =  native ? CPUSTATE_BSR_DONTCARE2 : CPUSTATE_BSR_DONTCARE1;
             end
             else
             begin
@@ -2478,6 +3319,8 @@ begin
                 ALU16_A    =  u;
             ALU16_REG_S:
                 ALU16_A    =  s;
+            ALU16_REG_W:
+                ALU16_A    =  w;
             default:
                 ALU16_A    =  16'H0;
         endcase
@@ -2495,6 +3338,8 @@ begin
                     {cc_nxt, u_nxt}        =  ALU16;
                 ALU16_REG_S:
                     {cc_nxt, s_nxt}        =  ALU16;
+                ALU16_REG_W:
+                    {cc_nxt, e_nxt, f_nxt} =  ALU16;
                 default:
                 begin
                 end
@@ -2506,6 +3351,12 @@ begin
         if (ALU16_OP == ALUOP16_LD)
         begin
             rLIC = 1'b1; // Instruction done!        
+            rAVMA = 1'b1;
+            CpuState_nxt   =  CPUSTATE_FETCH_I1;
+        end
+        else if (native)
+        begin
+            rLIC = 1'b1;    // 6309 native mode: no dead cycle
             rAVMA = 1'b1;
             CpuState_nxt   =  CPUSTATE_FETCH_I1;
         end
@@ -2543,8 +3394,99 @@ begin
         // Is Figure 18/5 Column 8?  TST (not immediate mode)
         // THIS IS BURIED IN THE COLUMN 3 section with comparisons to ALUOP_TST.
         
+        if (HMemSpecial)
+        begin
+            addr_nxt   =  ea;
+            if (HInstIM)
+            begin
+                // OIM, AIM, EIM, TIM
+                ALU_OP = (Inst1[3:0] == 4'H1) ? ALUOP_OR : (Inst1[3:0] == 4'H5) ? ALUOP_EOR : ALUOP_AND;
+                ALU_A  = D[7:0];
+                ALU_B  = m;
+                ALU_CC = cc;
+                cc_nxt = ALU[15:8];
+                tmp_nxt[7:0] = ALU[7:0];
+                if (Inst1[3:0] == 4'HB)
+                begin
+                    hcnt_nxt  = 6'd1;
+                    hnext_nxt = CPUSTATE_FETCH_I1;
+                    rAVMA = 1'b0;
+                    CpuState_nxt = CPUSTATE_H_WAIT;
+                end
+                else
+                begin
+                    rAVMA = 1'b1;
+                    CpuState_nxt = CPUSTATE_ALU_WRITEBACK;
+                end
+            end
+            else if (HInstBit)
+            begin
+                // BAND, BIAND, BOR, BIOR, BEOR, BIEOR, LDBT, STBT.  m = postbyte.
+                case (m[7:6])
+                    2'd0:    hbitreg = cc;
+                    2'd1:    hbitreg = a;
+                    2'd2:    hbitreg = b;
+                    default: hbitreg = 8'H00;
+                endcase
+                case (Inst1[2:0])
+                    3'd0: hbit =  D[m[5:3]] & hbitreg[m[2:0]];
+                    3'd1: hbit = ~D[m[5:3]] & hbitreg[m[2:0]];
+                    3'd2: hbit =  D[m[5:3]] | hbitreg[m[2:0]];
+                    3'd3: hbit = ~D[m[5:3]] | hbitreg[m[2:0]];
+                    3'd4: hbit =  D[m[5:3]] ^ hbitreg[m[2:0]];
+                    3'd5: hbit = ~D[m[5:3]] ^ hbitreg[m[2:0]];
+                    3'd6: hbit =  D[m[5:3]];
+                    default: hbit = hbitreg[m[5:3]];
+                endcase
+                if (Inst1[2:0] == 3'd7)
+                begin
+                    tmp_nxt[7:0] = D[7:0];
+                    tmp_nxt[m[2:0]] = hbit;
+                    rAVMA = 1'b0;
+                    CpuState_nxt = CPUSTATE_ALU_DONTCARE;
+                end
+                else
+                begin
+                    hbitreg[m[2:0]] = hbit;
+                    case (m[7:6])
+                        2'd1:    a_nxt  = hbitreg;
+                        2'd2:    b_nxt  = hbitreg;
+                        default: cc_nxt = hbitreg;
+                    endcase
+                    hcnt_nxt  = 6'd1;
+                    hnext_nxt = CPUSTATE_FETCH_I1;
+                    rAVMA = 1'b0;
+                    CpuState_nxt = CPUSTATE_H_WAIT;
+                end
+            end
+            else if (HInstLDQ)
+            begin
+                a_nxt    = D[7:0];
+                ea_nxt   = ea_p1;
+                hcnt_nxt = 6'd3;
+                CpuState_nxt = CPUSTATE_H_QRD;
+            end
+            else if (HInstSTQ)
+            begin
+                RnWOut   = 1'b0;
+                DOutput  = a;
+                ea_nxt   = ea_p1;
+                hcnt_nxt = 6'd3;
+                CpuState_nxt = CPUSTATE_H_QWR;
+            end
+            else if (HInstDIVD)
+                HDivStart(1'b0, {8'H00, D[7:0]});
+            else
+            begin
+                // DIVQ, MULD: high byte now, low byte next
+                tmp_nxt[15:8] = D[7:0];
+                ea_nxt   = ea_p1;
+                CpuState_nxt = CPUSTATE_H_RD2;
+            end
+        end
+
         // Is Figure 18/5 Column 3?
-        if (IsALU8Set1(Inst1))
+        else if (IsALU8Set1X)
         begin
             addr_nxt   =  ea;
             
@@ -2552,20 +3494,12 @@ begin
             ALU_B      =  D[7:0];
             ALU_CC     =  cc;
             
-            if (IsTargetRegA)
-                ALU_A  =  a;
-            else
-                ALU_A  =  b;
+            ALU_A  =  Tgt8Val;
             
             cc_nxt =  ALU[15:8];
             
             if ( (ALU8Writeback) )
-            begin
-                if (IsTargetRegA)
-                    a_nxt  =  ALU[7:0];
-                else
-                    b_nxt  =  ALU[7:0];
-            end
+                HWr8(ALU[7:0]);
 
             rLIC = 1'b1; // Instruction done!             
             rAVMA = 1'b1;
@@ -2573,7 +3507,7 @@ begin
         end
         
         // Is Figure 18/5 Column 4? (Store, 8 bits)
-        else if (IsStore8)
+        else if (IsStore8X)
         begin
             addr_nxt       =  ea;
             RnWOut =  0;    // write
@@ -2582,19 +3516,27 @@ begin
             ALU_A      =  8'H00;
             ALU_CC     =  cc;
             
-            case (Store8RegisterNum)
-                ST8_REG_A:
+            case (Store8Reg)
+                2'd0:
                 begin
                     DOutput   =  a;
                     ALU_B  =  a;
                 end
-                ST8_REG_B:
+                2'd1:
                 begin
                     DOutput   =  b;                                                
                     ALU_B  =  b;
                 end
-
-
+                2'd2:
+                begin
+                    DOutput   =  e;
+                    ALU_B  =  e;
+                end
+                default:
+                begin
+                    DOutput   =  f;
+                    ALU_B  =  f;
+                end
             endcase
             
             cc_nxt =  ALU[15:8];
@@ -2621,6 +3563,8 @@ begin
                     s_nxt[15:8]    =  D[7:0];                                
                 ALU16_REG_U:
                     u_nxt[15:8]    =  D[7:0];
+                ALU16_REG_W:
+                    e_nxt          =  D[7:0];
                 default:
                 begin
                 end
@@ -2632,7 +3576,7 @@ begin
         end
         
         // Is Figure 18/5 Column 6?  (Store, 16 bits)
-        else if (IsStore16)
+        else if (IsStore16X)
         begin
             addr_nxt       =  ea;
             ea_nxt         =  ea_p1;
@@ -2641,7 +3585,12 @@ begin
             ALU16_CC       =  cc;
             ALU16_A        =  8'H00;
             
-            case (StoreRegisterNum)
+            case (StoreRegisterNumX)
+                ST16_REG_W:
+                begin
+                    DOutput[7:0]  =  e;
+                    ALU16_B    =  w;
+                end
                 ST16_REG_X:
                 begin
                     DOutput[7:0]  =  x[15:8];
@@ -2681,7 +3630,7 @@ begin
         end
         
         // Is Figure 18/5 Column 7?
-        else if (IsALU8Set0(Inst1))
+        else if (IsALU8Set0X)
         begin
             // These are registerless instructions, ala
             // ASL, ASR, CLR, COM, DEC, INC, (LSL), LSR, NEG, ROL, ROR
@@ -2699,7 +3648,7 @@ begin
             if (ALU8Op == ALUOP_TST)
             begin
                 rAVMA = 1'b0;
-                CpuState_nxt = CPUSTATE_TST_DONTCARE1;
+                CpuState_nxt = native ? CPUSTATE_TST_DONTCARE2 : CPUSTATE_TST_DONTCARE1;
             end
             else
             begin
@@ -2817,6 +3766,11 @@ begin
                 u_nxt[7:0] =  D[7:0];                                
                 ALU16_B[15:8] = u[15:8];                
             end
+            ALU16_REG_W:
+            begin
+                f_nxt      =  D[7:0];
+                ALU16_B[15:8] = e;
+            end
             default:
             begin
             end
@@ -2838,7 +3792,9 @@ begin
     begin
         addr_nxt       =  ea;
         ea_nxt =  ea_p1;
-        case (StoreRegisterNum)
+        case (StoreRegisterNumX)
+            ST16_REG_W:
+                DOutput[7:0]  =  f;
             ST16_REG_X:
                 DOutput[7:0]  =  x[7:0];
             ST16_REG_Y:
@@ -2880,6 +3836,8 @@ begin
                 ALU16_A        =  s;                                
             ALU16_REG_U:
                 ALU16_A        =  u;      
+            ALU16_REG_W:
+                ALU16_A        =  w;
             default:
                 ALU16_A        =  16'H0;
                 
@@ -2898,6 +3856,8 @@ begin
                     {cc_nxt, u_nxt}        =  ALU16;
                 ALU16_REG_S:
                     {cc_nxt, s_nxt}        =  ALU16;
+                ALU16_REG_W:
+                    {cc_nxt, e_nxt, f_nxt} =  ALU16;
                 default:
                 begin
                 end
@@ -2907,6 +3867,12 @@ begin
             cc_nxt = ALU16[23:16];
         rAVMA = 1'b0;
         CpuState_nxt   =  CPUSTATE_ALU16_DONTCARE;
+        if (native)
+        begin
+            rLIC = 1'b1;    // 6309 native mode: no dead cycle
+            rAVMA = 1'b1;
+            CpuState_nxt   =  CPUSTATE_FETCH_I1;
+        end
     end
     
     CPUSTATE_ALU16_DONTCARE:
@@ -2953,6 +3919,18 @@ begin
         ea_nxt[7:0]    =  D[7:0];
         rAVMA = 1'b0;
         CpuState_nxt   =  CPUSTATE_EXTENDED_DONTCARE;
+        if (native)     // 6309 native mode: no dead cycle
+        begin
+            rAVMA = 1'b1;
+            if (IsJMP(Inst1))
+            begin
+                pc_nxt = {ea[15:8], D[7:0]};
+                rLIC = 1'b1;
+                CpuState_nxt = CPUSTATE_FETCH_I1;
+            end
+            else
+                CpuState_nxt = CPUSTATE_ALU_EA;
+        end
     end
     
     CPUSTATE_EXTENDED_DONTCARE:
@@ -2994,6 +3972,62 @@ begin
         endcase
         ALU16_OP       =  ALUOP16_ADD;                    
         
+        if (IdxW)
+        begin
+            case (Inst2[6:5])
+                2'd0:   // ,W  [,W]
+                begin
+                    ea_nxt = w;
+                    if (IndexedIndirect)
+                    begin
+                        rAVMA = 1'b1;
+                        CpuState_nxt   =  CPUSTATE_INDIRECT_HI;
+                    end
+                    else if (IsJMP(Inst1))
+                    begin
+                        pc_nxt =  w;
+                        rLIC = 1'b1;
+                        rAVMA = 1'b1;
+                        CpuState_nxt   =  CPUSTATE_FETCH_I1;
+                    end
+                    else
+                    begin
+                        rAVMA = 1'b1;
+                        CpuState_nxt   =  CPUSTATE_ALU_EA;
+                    end
+                end
+                2'd1:   // n16,W  [n16,W]
+                begin
+                    tmp_nxt[15:8]  =  D[7:0];
+                    pc_nxt =  pc_p1;
+                    rAVMA = 1'b1;
+                    CpuState_nxt   =  CPUSTATE_IDX_16OFFSET_LO;
+                end
+                2'd2:   // ,W++  [,W++]
+                begin
+                    ea_nxt = w;
+                    {e_nxt, f_nxt} = w + 16'H2;
+                    rAVMA = 1'b0;
+                    CpuState_nxt   =  CPUSTATE_IDX_16OFF_DONTCARE3;
+                end
+                default: // ,--W  [,--W]
+                begin
+                    ea_nxt = w - 16'H2;
+                    {e_nxt, f_nxt} = w - 16'H2;
+                    rAVMA = 1'b0;
+                    CpuState_nxt   =  CPUSTATE_IDX_16OFF_DONTCARE3;
+                end
+            endcase
+        end
+        else if (IdxE | IdxF | IdxWR)
+        begin
+            // E,R  F,R  W,R
+            ALU16_B    =  IdxWR ? w : IdxE ? { {8{e[7]}}, e } : { {8{f[7]}}, f };
+            ea_nxt     =  ALU16[15:0];
+            rAVMA = 1'b0;
+            CpuState_nxt   =  CPUSTATE_IDX_DONTCARE3;
+        end
+        else
         case (IndexedMode)
             IDX_MODE_NOOFFSET:
             begin
@@ -3104,7 +4138,7 @@ begin
                 end
                 endcase
                 rAVMA = 1'b0;
-                CpuState_nxt   =  CPUSTATE_IDX_16OFF_DONTCARE2;  
+                CpuState_nxt   =  native ? CPUSTATE_IDX_16OFF_DONTCARE3 : CPUSTATE_IDX_16OFF_DONTCARE2;  
             end
             
             IDX_MODE_POSTINC2:
@@ -3125,7 +4159,7 @@ begin
                     end
                 endcase
                 rAVMA = 1'b0;
-                CpuState_nxt   =  CPUSTATE_IDX_16OFF_DONTCARE0;
+                CpuState_nxt   =  native ? CPUSTATE_IDX_16OFF_DONTCARE2 : CPUSTATE_IDX_16OFF_DONTCARE0;
             end
             
             IDX_MODE_PREDEC1:
@@ -3146,7 +4180,7 @@ begin
                 endcase
                 ea_nxt =  ALU16[15:0];
                 rAVMA = 1'b0;
-                CpuState_nxt   =  CPUSTATE_IDX_16OFF_DONTCARE2;                              
+                CpuState_nxt   =  native ? CPUSTATE_IDX_16OFF_DONTCARE3 : CPUSTATE_IDX_16OFF_DONTCARE2;                              
             end
             
             IDX_MODE_PREDEC2:
@@ -3167,7 +4201,7 @@ begin
                 endcase
                 ea_nxt =  ALU16[15:0];
                 rAVMA = 1'b1;
-                CpuState_nxt   =  CPUSTATE_IDX_16OFF_DONTCARE0;                            
+                CpuState_nxt   =  native ? CPUSTATE_IDX_16OFF_DONTCARE2 : CPUSTATE_IDX_16OFF_DONTCARE0;                            
             end
             
             IDX_MODE_16BIT_OFFSET_PC:            
@@ -3277,6 +4311,8 @@ begin
             default:
                 ALU16_A    =  x; // Default to something
         endcase
+        if (IdxW)
+            ALU16_A    =  w;
 
         ALU16_OP   =  ALUOP16_ADD;                    
         
@@ -3284,14 +4320,14 @@ begin
         
         ea_nxt     =  ALU16[15:0];
         rAVMA = 1'b1;
-        CpuState_nxt   =  CPUSTATE_IDX_16OFF_DONTCARE1;
+        CpuState_nxt   =  IdxW ? CPUSTATE_IDX_16OFF_DONTCARE3 : CPUSTATE_IDX_16OFF_DONTCARE1;
     end
     
     CPUSTATE_IDX_16OFF_DONTCARE1:
     begin
         addr_nxt       =  pc;
         rAVMA = 1'b0;
-        CpuState_nxt   =  CPUSTATE_IDX_16OFF_DONTCARE2;
+        CpuState_nxt   =  native ? CPUSTATE_IDX_16OFF_DONTCARE3 : CPUSTATE_IDX_16OFF_DONTCARE2;
     end
 
     CPUSTATE_IDX_16OFF_DONTCARE0:
@@ -3353,7 +4389,7 @@ begin
     begin
         addr_nxt = pc_p1;
         rAVMA = 1'b1;
-        CpuState_nxt = CPUSTATE_IDX_DOFF_DONTCARE2;
+        CpuState_nxt = native ? CPUSTATE_IDX_16OFF_DONTCARE3 : CPUSTATE_IDX_DOFF_DONTCARE2;
     end
 
     CPUSTATE_IDX_DOFF_DONTCARE2:
@@ -3376,7 +4412,7 @@ begin
         addr_nxt       =  pc;
         pc_nxt =  pc_p1;
         rAVMA = 1'b1;
-        CpuState_nxt = CPUSTATE_IDX_EXTIND_DONTCARE;        
+        CpuState_nxt = (native & IndexedIndirect) ? CPUSTATE_INDIRECT_HI : CPUSTATE_IDX_EXTIND_DONTCARE;        
     end
     
     CPUSTATE_IDX_EXTIND_DONTCARE:
@@ -3473,7 +4509,7 @@ begin
     begin
         addr_nxt = 16'HFFFF;
         rAVMA = 1'b0;
-        CpuState_nxt = CPUSTATE_PSH_DONTCARE2;
+        CpuState_nxt = native ? CPUSTATE_PSH_DONTCARE3 : CPUSTATE_PSH_DONTCARE2;
     end
 
     CPUSTATE_PSH_DONTCARE2:
@@ -3488,6 +4524,13 @@ begin
         addr_nxt = (Inst1[1]) ? u : s;
         
         CpuState_nxt = CPUSTATE_PSH_ACTION;
+        if ((tmp[8:0] == 9'H000) & (NextState == CPUSTATE_FETCH_I1))
+        begin
+            // PSHS / PSHU with an empty mask: 5 cycles, as on a real 6809
+            rAVMA = 1'b1;
+            rLIC = 1'b1;
+            CpuState_nxt = CPUSTATE_FETCH_I1;
+        end
     end    
 
     CPUSTATE_PSH_ACTION:
@@ -3596,6 +4639,29 @@ begin
             RnWOut = 1'b0; // write
             tmp_nxt[3] = 1'b0;        
         end
+        else if (tmp[8] & ~(tmp[15]))       // 6309 native mode: F
+        begin
+            addr_nxt = (tmp[14]) ? u_m1 : s_m1;
+            if (tmp[14])
+                u_nxt = u_m1;
+            else
+                s_nxt = s_m1;
+            DOutput = f;
+            RnWOut = 1'b0; // write
+            tmp_nxt[15] = 1'b1;
+        end
+        else if (tmp[8] & (tmp[15]))        // 6309 native mode: E
+        begin
+            addr_nxt = (tmp[14]) ? u_m1 : s_m1;
+            if (tmp[14])
+                u_nxt = u_m1;
+            else
+                s_nxt = s_m1;
+            DOutput = e;
+            RnWOut = 1'b0; // write
+            tmp_nxt[8] = 1'b0;
+            tmp_nxt[15] = 1'b0;
+        end
         else if (tmp[2])                    // B
         begin
             addr_nxt = (tmp[14]) ? u_m1 : s_m1;
@@ -3631,7 +4697,7 @@ begin
         end
         if (tmp[13]) // Then we're pushing for an IRQ, and LIC is supposed to be set.
             rLIC = 1'b1;
-        if (tmp_nxt[7:0] == 8'H00)
+        if (tmp_nxt[8:0] == 9'H000)
         begin
             if (NextState == CPUSTATE_FETCH_I1)
             begin
@@ -3648,7 +4714,7 @@ begin
     begin
         addr_nxt = 16'HFFFF;
         rAVMA = 1'b0;
-        CpuState_nxt = CPUSTATE_PUL_DONTCARE2;
+        CpuState_nxt = native ? CPUSTATE_PUL_ACTION : CPUSTATE_PUL_DONTCARE2;
     end
 
     CPUSTATE_PUL_DONTCARE2:
@@ -3672,7 +4738,10 @@ begin
             if (tmp[12] == 1'b1) // This pull is from an RTI, the E flag comes from the retrieved CC, and set the tmp_nxt accordingly, indicating what other registers to retrieve
             begin
                 if (D[CC_E_BIT])
+                begin
                     tmp_nxt[7:0] = 8'HFE;     // Retrieve all registers (ENTIRE) [CC is already retrieved]
+                    tmp_nxt[8] = native;      // 6309 native mode: E and F too
+                end
                 else
                     tmp_nxt[7:0] = 8'H80;     // Retrieve PC and CC [CC is already retrieved]
             end
@@ -3699,6 +4768,27 @@ begin
             b_nxt = D[7:0];
             tmp_nxt[2] = 1'b0;
         end 
+        else if (tmp[8] & (~tmp[15]))       // 6309 native mode: E
+        begin
+            addr_nxt = (tmp[14]) ? u : s;
+            if (tmp[14])
+                u_nxt = u_p1;
+            else
+                s_nxt = s_p1;
+            e_nxt = D[7:0];
+            tmp_nxt[15] = 1'b1;
+        end
+        else if (tmp[8] & tmp[15])          // 6309 native mode: F
+        begin
+            addr_nxt = (tmp[14]) ? u : s;
+            if (tmp[14])
+                u_nxt = u_p1;
+            else
+                s_nxt = s_p1;
+            f_nxt = D[7:0];
+            tmp_nxt[8] = 1'b0;
+            tmp_nxt[15] = 1'b0;
+        end
         else if (tmp[3])                    // DP
         begin
             addr_nxt = (tmp[14]) ? u : s;
@@ -3818,7 +4908,7 @@ begin
         NMIClear_nxt = 1'b1;
         addr_nxt = pc;
         // tmp stands as the bits to push to the stack
-        tmp_nxt = 16'H20FF; // Save to the S stack, PC, U, Y, X, DP, B, A, CC; set LIC on every push 
+        tmp_nxt = {7'b0010000, native, 8'HFF}; // Save to the S stack, PC, U, Y, X, DP, (F, E), B, A, CC; set LIC on every push 
         NextState_nxt = CPUSTATE_IRQ_DONTCARE2;
         rAVMA = 1'b0;
         CpuState_nxt = CPUSTATE_IRQ_DONTCARE;
@@ -3829,7 +4919,7 @@ begin
     CPUSTATE_IRQ_START:
     begin
         addr_nxt = pc;
-        tmp_nxt = 16'H20FF; // Save to the S stack, PC, U, Y, X, DP, B, A, CC; set LIC on every push 
+        tmp_nxt = {7'b0010000, native, 8'HFF}; // Save to the S stack, PC, U, Y, X, DP, (F, E), B, A, CC; set LIC on every push 
         NextState_nxt = CPUSTATE_IRQ_DONTCARE2;
         rAVMA = 1'b1;
         CpuState_nxt = CPUSTATE_IRQ_DONTCARE;
@@ -3846,19 +4936,27 @@ begin
         CpuState_nxt = CPUSTATE_IRQ_DONTCARE;
         IntType_nxt = INTTYPE_FIRQ;        
         cc_nxt[CC_E_BIT] = 1'b0;
+        if (cpu6309 & md[1])        // 6309 FIRQ stacks all registers, as IRQ
+        begin
+            tmp_nxt = {7'b0010000, native, 8'HFF};
+            cc_nxt[CC_E_BIT] = 1'b1;
+        end
     end
     
     CPUSTATE_SWI_START:
     begin
-        addr_nxt = pc;
-        tmp_nxt = 16'H00FF; // Save to the S stack, PC, U, Y, X, DP, B, A, CC
+        // The SWI dead cycle.  The pushes start on the next cycle (19 cycles for SWI, as a real 6809).
+        addr_nxt = 16'HFFFF;
+        tmp_nxt = {7'b0000000, native, 8'HFF}; // Save to the S stack, PC, U, Y, X, DP, (F, E), B, A, CC
 
         NextState_nxt = CPUSTATE_IRQ_DONTCARE2;
         rAVMA = 1'b1;
-        CpuState_nxt = CPUSTATE_IRQ_DONTCARE;
-        if (InstPage3)
+        CpuState_nxt = CPUSTATE_PSH_ACTION;
+        if (htrap)
+            IntType_nxt = INTTYPE_TRAP;
+        else if (InstPage3)
             IntType_nxt = INTTYPE_SWI3;
-        if (InstPage2)
+        else if (InstPage2)
             IntType_nxt = INTTYPE_SWI2;
         else
             IntType_nxt = INTTYPE_SWI;        
@@ -3912,6 +5010,10 @@ begin
             INTTYPE_SWI3:
             begin
                 addr_nxt = `SWI3_VECTOR;
+            end
+            INTTYPE_TRAP:
+            begin
+                addr_nxt = `Reserved_VECTOR;
             end
             default: // make the default an IRQ, even though it really should never happen 
             begin
@@ -3969,6 +5071,12 @@ begin
                 addr_nxt = `SWI3_VECTOR+16'H1;
                 rLIC = 1'b1;
             end                
+            INTTYPE_TRAP:
+            begin
+                addr_nxt = `Reserved_VECTOR+16'H1;
+                cc_nxt[CC_F_BIT] = 1'b1;
+                cc_nxt[CC_I_BIT] = 1'b1;
+            end
             default:
             begin
             end
@@ -4123,7 +5231,7 @@ begin
     begin
         addr_nxt = pc;
         cc_nxt = {1'b1, (cc[6:0] & Inst2[6:0])}; // Set E flag, AND CC with CWAI argument
-        tmp_nxt = 16'H00FF; // Save to the S stack, PC, U, Y, X, DP, B, A, CC
+        tmp_nxt = {7'b0000000, native, 8'HFF}; // Save to the S stack, PC, U, Y, X, DP, (F, E), B, A, CC
 
         NextState_nxt = CPUSTATE_CWAI_POST;
         rAVMA = 1'b0;
@@ -4167,6 +5275,308 @@ begin
             cc_nxt[CC_I_BIT] = 1'b1;
             IntType_nxt = INTTYPE_IRQ;
             CpuState_nxt = CPUSTATE_IRQ_VECTOR_HI;
+        end
+    end
+
+    /////////////////////////////////////////////////////////////////
+    // HD6309 states
+
+    CPUSTATE_H_WAIT:        // hcnt dead cycles, then go to hnext
+    begin
+        addr_nxt = 16'HFFFF;
+        rAVMA = 1'b0;
+        hcnt_nxt = hcnt - 6'd1;
+        if (hcnt == 6'd1)
+        begin
+            CpuState_nxt = hnext;
+            if (hnext == CPUSTATE_FETCH_I1)
+            begin
+                rLIC = 1'b1;
+                rAVMA = 1'b1;
+            end
+        end
+    end
+
+    CPUSTATE_H_QIMM:        // LDQ #: bytes 2-4
+    begin
+        addr_nxt = pc;
+        pc_nxt   = pc_p1;
+        hcnt_nxt = hcnt - 6'd1;
+        case (hcnt)
+            6'd3: b_nxt = D[7:0];
+            6'd2: e_nxt = D[7:0];
+            default:
+            begin
+                f_nxt = D[7:0];
+                cc_nxt[CC_N_BIT] = a[7];
+                cc_nxt[CC_Z_BIT] = ({a, b} == 16'H0000);
+                rLIC = 1'b1;
+                CpuState_nxt = CPUSTATE_FETCH_I1;
+            end
+        endcase
+    end
+
+    CPUSTATE_H_QRD:         // LDQ: bytes 2-4
+    begin
+        addr_nxt = ea;
+        ea_nxt   = ea_p1;
+        hcnt_nxt = hcnt - 6'd1;
+        case (hcnt)
+            6'd3: b_nxt = D[7:0];
+            6'd2: e_nxt = D[7:0];
+            default:
+            begin
+                f_nxt = D[7:0];
+                cc_nxt[CC_N_BIT] = a[7];
+                cc_nxt[CC_Z_BIT] = ({a, b, e, D[7:0]} == 32'H00000000);
+                cc_nxt[CC_V_BIT] = 1'b0;
+                rLIC = 1'b1;
+                CpuState_nxt = CPUSTATE_FETCH_I1;
+            end
+        endcase
+    end
+
+    CPUSTATE_H_QWR:         // STQ: bytes 2-4
+    begin
+        addr_nxt = ea;
+        ea_nxt   = ea_p1;
+        RnWOut   = 1'b0;
+        hcnt_nxt = hcnt - 6'd1;
+        case (hcnt)
+            6'd3: DOutput = b;
+            6'd2: DOutput = e;
+            default:
+            begin
+                DOutput = f;
+                cc_nxt[CC_N_BIT] = a[7];
+                cc_nxt[CC_Z_BIT] = ({a, b, e, f} == 32'H00000000);
+                cc_nxt[CC_V_BIT] = 1'b0;
+                rLIC = 1'b1;
+                CpuState_nxt = CPUSTATE_FETCH_I1;
+            end
+        endcase
+    end
+
+    CPUSTATE_H_PSHW1:       // PSHSW, PSHUW: F
+    begin
+        addr_nxt = Inst1[1] ? u_m1 : s_m1;
+        if (Inst1[1])
+            u_nxt = u_m1;
+        else
+            s_nxt = s_m1;
+        RnWOut  = 1'b0;
+        DOutput = f;
+        CpuState_nxt = CPUSTATE_H_PSHW2;
+    end
+
+    CPUSTATE_H_PSHW2:       // PSHSW, PSHUW: E
+    begin
+        addr_nxt = Inst1[1] ? u_m1 : s_m1;
+        if (Inst1[1])
+            u_nxt = u_m1;
+        else
+            s_nxt = s_m1;
+        RnWOut  = 1'b0;
+        DOutput = e;
+        rLIC = 1'b1;
+        CpuState_nxt = CPUSTATE_FETCH_I1;
+    end
+
+    CPUSTATE_H_PULW1:       // PULSW, PULUW: E
+    begin
+        addr_nxt = Inst1[1] ? u : s;
+        if (Inst1[1])
+            u_nxt = u_p1;
+        else
+            s_nxt = s_p1;
+        e_nxt = D[7:0];
+        CpuState_nxt = CPUSTATE_H_PULW2;
+    end
+
+    CPUSTATE_H_PULW2:       // PULSW, PULUW: F
+    begin
+        addr_nxt = Inst1[1] ? u : s;
+        if (Inst1[1])
+            u_nxt = u_p1;
+        else
+            s_nxt = s_p1;
+        f_nxt = D[7:0];
+        rLIC = 1'b1;
+        CpuState_nxt = CPUSTATE_FETCH_I1;
+    end
+
+    CPUSTATE_H_TFM_CHK:     // TFM: last set-up cycle; stop now if W = 0
+    begin
+        addr_nxt = 16'HFFFF;
+        if (w == 16'H0000)
+        begin
+            cc_nxt[CC_Z_BIT] = 1'b1;
+            rLIC = 1'b1;
+            CpuState_nxt = CPUSTATE_FETCH_I1;
+        end
+        else
+            CpuState_nxt = CPUSTATE_H_TFM_RD;
+    end
+
+    CPUSTATE_H_TFM_RD:      // TFM: read the source byte
+    begin
+        addr_nxt = HTfmSrc;
+        m_nxt    = D[7:0];
+        rAVMA    = 1'b0;
+        CpuState_nxt = CPUSTATE_H_TFM_NV;
+    end
+
+    CPUSTATE_H_TFM_NV:      // TFM: dead cycle.  An interrupt here restarts the TFM after the handler.
+    begin
+        addr_nxt = 16'HFFFF;
+        if (NMILatched == 0)
+        begin
+            pc_nxt = pc - 16'H3;
+            CpuState_nxt = CPUSTATE_NMI_START;
+        end
+        else if ((FIRQLatched == 0) && (cc[CC_F_BIT] == 0))
+        begin
+            pc_nxt = pc - 16'H3;
+            CpuState_nxt = CPUSTATE_FIRQ_START;
+        end
+        else if ((IRQLatched == 0) && (cc[CC_I_BIT] == 0))
+        begin
+            pc_nxt = pc - 16'H3;
+            CpuState_nxt = CPUSTATE_IRQ_START;
+        end
+        else
+            CpuState_nxt = CPUSTATE_H_TFM_WR;
+    end
+
+    CPUSTATE_H_TFM_WR:      // TFM: write the byte, move the pointers, count down W
+    begin
+        addr_nxt = HTfmDst;
+        RnWOut   = 1'b0;
+        DOutput  = m;
+        if (Inst2[7:4] == Inst2[3:0])
+            HRegWrite(Inst2[7:4], HTfmSrc + ((Inst1[1:0] == 2'd1) ? 16'HFFFE : (Inst1[1:0] == 2'd0) ? 16'H0002 : 16'H0001));
+        else
+        begin
+            HRegWrite(Inst2[7:4], HTfmSrc + ((Inst1[1:0] == 2'd1) ? 16'HFFFF : (Inst1[1:0] == 2'd3) ? 16'H0000 : 16'H0001));
+            HRegWrite(Inst2[3:0], HTfmDst + ((Inst1[1:0] == 2'd1) ? 16'HFFFF : (Inst1[1:0] == 2'd2) ? 16'H0000 : 16'H0001));
+        end
+        {e_nxt, f_nxt} = w - 16'H1;
+        if (w == 16'H0001)
+        begin
+            cc_nxt[CC_Z_BIT] = 1'b1;
+            rLIC = 1'b1;
+            CpuState_nxt = CPUSTATE_FETCH_I1;
+        end
+        else
+            CpuState_nxt = CPUSTATE_H_TFM_RD;
+    end
+
+    CPUSTATE_H_IMM2,        // DIVQ #, MULD #: low byte of the operand
+    CPUSTATE_H_RD2:         // DIVQ, MULD: low byte of the operand
+    begin
+        if (CpuState == CPUSTATE_H_IMM2)
+        begin
+            addr_nxt = pc;
+            pc_nxt   = pc_p1;
+        end
+        else
+            addr_nxt = ea;
+        if (HInstDIVQ)
+            HDivStart(1'b1, {tmp[15:8], D[7:0]});
+        else
+        begin
+            // MULD: signed D * operand to Q
+            hprod = $signed({a, b}) * $signed({tmp[15:8], D[7:0]});
+            {a_nxt, b_nxt, e_nxt, f_nxt} = hprod;
+            cc_nxt[CC_N_BIT] = hprod[31];
+            cc_nxt[CC_Z_BIT] = (hprod[31:16] == 16'H0000);
+            hcnt_nxt  = 6'd24;
+            hnext_nxt = CPUSTATE_FETCH_I1;
+            rAVMA = 1'b0;
+            CpuState_nxt = CPUSTATE_H_WAIT;
+        end
+    end
+
+    CPUSTATE_H_DIV:         // DIVD, DIVQ: one quotient bit a cycle, then dead cycles
+    begin
+        addr_nxt = 16'HFFFF;
+        rAVMA = 1'b0;
+        hcnt_nxt = hcnt - 6'd1;
+        if (hdbits != 5'd0)
+        begin
+            hrem2 = {hdr[15:0], hdq[31]};
+            if (hrem2 >= {1'b0, hdv})
+            begin
+                hdr_nxt = hrem2 - {1'b0, hdv};
+                hdq_nxt = {hdq[30:0], 1'b1};
+            end
+            else
+            begin
+                hdr_nxt = hrem2;
+                hdq_nxt = {hdq[30:0], 1'b0};
+            end
+            hdbits_nxt = hdbits - 5'd1;
+            if (hdbits == 5'd1)
+            begin
+                // Last bit: write the results
+                cc_nxt[CC_N_BIT] = 1'b0;
+                cc_nxt[CC_Z_BIT] = 1'b0;
+                cc_nxt[CC_V_BIT] = 1'b0;
+                if (InstPage3 & (Inst1[3:0] == 4'HE))
+                begin
+                    // DIVQ
+                    hrm16 = hdns ? (16'H0 - hdr_nxt[15:0]) : hdr_nxt[15:0];
+                    hq32  = {16'H0000, hdq_nxt[15:0]};
+                    if (hdns != hdvs)
+                    begin
+                        if ((((32'H0 - hq32) & 32'H00008000) != 0) && (hq32[15] == 1'b0))
+                            hq32 = 32'H0 - hq32;
+                    end
+                    {a_nxt, b_nxt} = hrm16;
+                    {e_nxt, f_nxt} = hq32[15:0];
+                    cc_nxt[CC_C_BIT] = hq32[0];
+                    if (hq32[31] == hq32[15])
+                    begin
+                        cc_nxt[CC_N_BIT] = hq32[15];
+                        cc_nxt[CC_Z_BIT] = (hq32[15:0] == 16'H0000);
+                    end
+                    else
+                    begin
+                        cc_nxt[CC_N_BIT] = 1'b1;
+                        cc_nxt[CC_V_BIT] = 1'b1;
+                    end
+                end
+                else
+                begin
+                    // DIVD
+                    hq16  = {8'H00, hdq_nxt[7:0]};
+                    if (hdns != hdvs)
+                    begin
+                        if ((((16'H0 - hq16) & 16'H0080) != 0) && (hq16[7] == 1'b0))
+                            hq16 = 16'H0 - hq16;
+                    end
+                    a_nxt = hdns ? (8'H0 - hdr_nxt[7:0]) : hdr_nxt[7:0];
+                    b_nxt = hq16[7:0];
+                    cc_nxt[CC_C_BIT] = hq16[0];
+                    if (hq16[15] == hq16[7])
+                    begin
+                        cc_nxt[CC_N_BIT] = hq16[7];
+                        cc_nxt[CC_Z_BIT] = (hq16[7:0] == 8'H00);
+                        hcnt_nxt = hcnt;        // one more cycle
+                    end
+                    else
+                    begin
+                        cc_nxt[CC_N_BIT] = 1'b1;
+                        cc_nxt[CC_V_BIT] = 1'b1;
+                    end
+                end
+            end
+        end
+        if (hcnt == 6'd1)
+        begin
+            rLIC = 1'b1;
+            rAVMA = 1'b1;
+            CpuState_nxt = CPUSTATE_FETCH_I1;
         end
     end
 
