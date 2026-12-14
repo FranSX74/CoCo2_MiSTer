@@ -61,7 +61,6 @@ wire       tx_busy;
 reg        tx_irq;
 wire       tx_out;
 
-reg        rx_reset;
 wire [7:0] rx_data;
 wire       rx_full;
 wire       rx_ovr;
@@ -71,7 +70,14 @@ reg        rx_nie;
 reg        rx_irq;
 wire       rx_echo;
 
-reg        rx_full_d;
+wire       rx_done;
+reg        rx_new;
+reg        cs_d;
+reg  [7:0] rdr;
+// Empty the RDR in the first clock of a read and give the CPU the
+// character held at that time. A character that ends during the
+// read then goes into the empty RDR, not into an overrun.
+wire       rdr_read = cs & rnw & rs == 0 & ~cs_d;
 
 reg        ext_irq;
 reg        dcdb_latch;
@@ -91,7 +97,7 @@ always @(posedge clk) begin
 		rx_irq <= 0;
 		ext_irq <= 0;
 		irq_reset <= 0;
-		rx_full_d <= 0;
+		rx_new <= 0;
 		tx_start <= 0;
 		dtr <= 0;
 		rx_nie <= 1; // MOS datasheet says 1, Rockwell says 0. Apple II SSC expects 0.
@@ -99,7 +105,6 @@ always @(posedge clk) begin
 		echo <= 0;
 		tdr_full <= 0;
 		if (!cs) sreset <= 0;
-		rx_reset <= 0;
 		if (reset) begin
 			parity <= 0;
 			rec_clk <= 0;
@@ -109,8 +114,8 @@ always @(posedge clk) begin
 		end
 	end else begin
 		tx_start <= 0;
-		rx_reset <= 0;
 		irq_reset <= 0;
+		if (rx_done) rx_new <= 1;
 		if (cs & !rnw) begin
 			case (rs)
 				0: begin tdr <= din; tdr_full <= 1; end
@@ -121,7 +126,6 @@ always @(posedge clk) begin
 			endcase
 		end
 		if (cs & rnw) begin
-			if (rs == 0) rx_reset <= 1; // read RDR
 			if (rs == 1) irq_reset <= 1; // read status
 		end
 		if (!cs) begin
@@ -136,9 +140,12 @@ always @(posedge clk) begin
 				tx_irq <= 1;
 			end
 
-			rx_full_d <= rx_full;
-			if (rx_full & ~rx_full_d)
+			// IRQ for each character: a character that arrives while
+			// the CPU reads the last one gives no rising edge of rx_full.
+			if (rx_new | rx_done) begin
 				rx_irq <= 1;
+				rx_new <= 0;
+			end
 
 			if (!ext_irq) begin
 				dcdb_latch <= dcd_n;
@@ -156,7 +163,7 @@ always @(*) begin
 	dout = 8'hff;
 	if (cs & rnw) begin
 		case (rs)
-			0: dout = rx_data;
+			0: dout = rdr;
 			1: dout = status;
 			2: dout = cmd;
 			3: dout = ctrl;
@@ -165,13 +172,18 @@ always @(*) begin
 	end
 end
 
+always @(posedge clk) begin
+	cs_d <= cs;
+	if (!cs || !cs_d) rdr <= rx_data;
+end
+
 wire div_en;
 gen_uart_mos_6551_baud_gen baud_gen(reset, clk, clk_en, clk_div, div_en);
 
 
 gen_uart_rx gen_uart_rx(
 	.reset(reset | sreset),
-	.reset_flags(rx_reset),
+	.reset_flags(rdr_read),
 	.clk(clk),
 	.clk_en(rec_clk ? div_en : clk_en),
 	.clk_mult(2'd1),
@@ -184,7 +196,8 @@ gen_uart_rx gen_uart_rx(
 	.fe(rx_fe),
 	.pe(rx_pe),
 	.ovr(rx_ovr),
-	.full(rx_full)
+	.full(rx_full),
+	.done(rx_done)
 );
 
 gen_uart_tx gen_uart_tx(
@@ -597,7 +610,8 @@ module gen_uart_rx(
 	output reg   pe,
 	output reg   fe,
 	output reg   ovr,
-	output reg   full
+	output reg   full,
+	output reg   done // one clock for each received character
 );
 
 // alternate overrun handling
@@ -662,7 +676,9 @@ always @(posedge clk) begin
 		ovr <= 0;
 		full <= 0;
 		bit_cnt <= 0;
+		done <= 0;
 	end else begin
+		done <= 0;
 		if (reset_flags) begin
 			fe <= 0;
 			ovr <= 0;
@@ -684,14 +700,15 @@ always @(posedge clk) begin
 			end
 			if (bit_cnt == 1) begin
 				full <= 1;
+				done <= 1;
 				if (!rx_in) // check for valid stop bit
 					fe <= 1;
 				if (ALT_OVR) begin
-					if (full) ovr <= 1;
+					if (full & ~reset_flags) ovr <= 1;
 					rx_data <= rx_next;
 					pe <= parity_err & parity_en;
 				end else begin
-					if (full)
+					if (full & ~reset_flags)
 						// If the previous word wasn't read by the CPU, signal overrun,
 						// and don't copy the shift register to the receive data register.
 						ovr <= 1;
