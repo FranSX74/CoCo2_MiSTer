@@ -84,6 +84,8 @@ module dragoncoco(
   output ssfm_display,        // show the V9958 picture
   output ssfm_pixel,          // V9958 pixel enable in the clk domain
   output [22:0] ssfm_video,   // {R6, G6, B6, HS, VS, HBL, VBL, field}
+  output signed [15:0] ssfm_fm_sample, // YM2413
+  output [9:0] ssfm_psg_sample,        // YM2149
   input				CLK50MHZ,
 
   // SD block level interface
@@ -204,7 +206,11 @@ always @(posedge clk)
   vdp_lock_sync <= {vdp_lock_sync[0], vdp_locked};
 
 wire ssfm_active = mpi_enabled && ssfm_enabled && vdp_lock_sync[1];
-wire ssfm_ports = ssfm_active && mpi_scs == 2'd0 && cpu_addr[15:2] == 14'h3fd6;
+wire ssfm_slot = ssfm_active && mpi_scs == 2'd0;
+wire ssfm_ports = ssfm_slot && cpu_addr[15:2] == 14'h3fd6;   // V9958 $FF58-$FF5B
+wire ssfm_fm = ssfm_slot && cpu_addr[15:1] == 15'h7fab;      // YM2413 $FF56-$FF57
+wire ssfm_psg = ssfm_slot && cpu_addr[15:1] == 15'h7fae;     // YM2149 $FF5C-$FF5D
+wire ssfm_psg_read = ssfm_psg && cpu_addr[0];
 wire ssfm_mux = ssfm_active && (cpu_addr == 16'hff7e || (mpi_scs == 2'd0 && cpu_addr == 16'hff5e));
 reg ssfm_native_video;
 always @(posedge clk) begin
@@ -240,6 +246,22 @@ ssfm_vdp supersprite (
   .video(ssfm_video)
 );
 
+wire [7:0] ssfm_psg_data;
+
+ssfm_audio supersprite_audio (
+  .clk(clk),
+  .reset(!reset_n || !ssfm_active),
+  .fm_write(ssfm_fm && !cpu_rw && WR_CK_ENA),
+  .psg_write(ssfm_psg && !cpu_rw && WR_CK_ENA),
+  .port_data(cpu_addr[0]),
+  .cpu_data(cpu_dout),
+  .joy_a({joy1[5:4], joy1[0], joy1[1], joy1[2], joy1[3]}),
+  .joy_b({joy2[5:4], joy2[0], joy2[1], joy2[2], joy2[3]}),
+  .psg_data(ssfm_psg_data),
+  .fm_sample(ssfm_fm_sample),
+  .psg_sample(ssfm_psg_sample)
+);
+
 assign nmi = disk_nmi || (ssfm_active && ssfm_nmi);
 
 
@@ -257,6 +279,8 @@ always_comb begin
    priority case (1'b1)
      mpi_cs:  cpu_din =  mpi_routes;
      ssfm_ports: cpu_din = ssfm_data;
+     ssfm_psg_read: cpu_din = ssfm_psg_data;
+     ssfm_fm || ssfm_psg: cpu_din = 8'hff;
      ram_cs:  cpu_din =  ram_dout;
      rom8_cs: cpu_din =  rom8_dout2;
      romA_cs: cpu_din =  rom8_dout2;  // rom8 is now 16K, from 0x8000 to 0xBFFF
@@ -294,6 +318,8 @@ always_comb begin
    priority case (1'b1)
      mpi_cs:     cpu_din64 =  mpi_routes;
      ssfm_ports: cpu_din64 = ssfm_data;
+     ssfm_psg_read: cpu_din64 = ssfm_psg_data;
+     ssfm_fm || ssfm_psg: cpu_din64 = 8'hff;
      ram_cs:     cpu_din64 =  ram_dout;
      rom8_cs:    cpu_din64 =  rom8_64_1_2 ;
      romC_cs:    cpu_din64 =  romC_dout2;

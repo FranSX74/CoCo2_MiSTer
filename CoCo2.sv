@@ -190,7 +190,14 @@ assign VGA_SCALER = 0;
 
 assign AUDIO_S = 0;
 assign AUDIO_L = AUDIO_R;
-assign AUDIO_R = sound_pad;
+wire signed [15:0] ssfm_fm_sample;
+wire [9:0] ssfm_psg_sample;
+// Leave headroom for both SuperSprite chips. The MiSTer audio path
+// removes the DC offset.
+wire signed [16:0] ssfm_mix = 17'sd16384 + $signed({2'b00, sound_pad[15:1]}) +
+                              ($signed({ssfm_fm_sample[15], ssfm_fm_sample}) >>> 2) +
+                              $signed({4'b0000, ssfm_psg_sample, 3'b000});
+assign AUDIO_R = ssfm_enabled ? ssfm_mix[15:0] : sound_pad;
 wire sndout;
 
 // sound is mixed:
@@ -224,7 +231,7 @@ localparam CONF_STR = {
 	"H4OE,Cart Slot,Cartridge,Disk;",
 	"OT,Multi-Pak,Off,On;",
 	"h4P2,Multi-Pak Cartridges;",
-	"h4P2OU,Slot 1 SuperSprite Video,Off,On;",
+	"h4P2OU,Slot 1 SuperSprite FM+,Off,On;",
 	"h5P2O[32:31],Display,Automatic,Dragon,SuperSprite;",
 	"h4H5P2F3,CCCROM,Load Cartridge Slot 1;",
 	"h4P2F4,CCCROM,Load Cartridge Slot 2;",
@@ -634,6 +641,8 @@ dragoncoco dragoncoco(
   .ssfm_display(ssfm_display),
   .ssfm_pixel(ssfm_pixel),
   .ssfm_video(ssfm_video),
+  .ssfm_fm_sample(ssfm_fm_sample),
+  .ssfm_psg_sample(ssfm_psg_sample),
   
   .img_mounted(img_mounted), 	// signaling that new image has been mounted
   .img_readonly(img_readonly), 	// mounted as read only. valid only for active bit in img_mounted

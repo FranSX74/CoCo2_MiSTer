@@ -7,6 +7,9 @@ set_global_assignment -name SYSTEMVERILOG_FILE rtl/dragoncoco.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/ssfm/ssfm_pll.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/ssfm/ssfm_vdp.sv
 set_global_assignment -name QIP_FILE rtl/ssfm/vdp/vdp.qip
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/ssfm/ssfm_audio.sv
+set_global_assignment -name QIP_FILE rtl/ssfm/sound/ikaopll.qip
+set_global_assignment -name QIP_FILE rtl/ssfm/sound/jt49/syn/quartus/jt49.qip
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/acia.sv
 set_global_assignment -name VERILOG_FILE rtl/ps2.v
 set_global_assignment -name VERILOG_FILE rtl/ram.v
