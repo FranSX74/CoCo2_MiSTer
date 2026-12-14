@@ -2202,6 +2202,7 @@ begin
             cc_nxt[CC_C_BIT] = cc_nxt[CC_C_BIT] | tmp_nxt[8];
             cc_nxt[CC_N_BIT] = a_nxt[7];
             cc_nxt[CC_Z_BIT] = (a_nxt == 8'H00);
+            cc_nxt[CC_V_BIT] = a_nxt[7] ^ cc_nxt[CC_C_BIT];   // V as measured on real CPUs (XRoar)
         end
         8'H1D:
         begin
@@ -2766,6 +2767,7 @@ begin
 
                         cc_nxt[CC_N_BIT] = a_nxt[7];
                         cc_nxt[CC_Z_BIT] = (a_nxt == 8'H00);
+                        cc_nxt[CC_V_BIT] = a_nxt[7] ^ cc_nxt[CC_C_BIT];   // V as measured on real CPUs (XRoar)
                         rLIC = 1'b1; // Instruction done!
                         rAVMA = 1'b1;
                         CpuState_nxt = CPUSTATE_FETCH_I1;    
