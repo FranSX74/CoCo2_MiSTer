@@ -121,6 +121,33 @@ option needs an SDRAM module. The behaviour follows the XRoar emulation.
 NitrOS-9 has a Level 2 build for it (`recipes/immunity/dragon` for the
 Dragon 64, `recipes/immunity/floppy` for the CoCo 2).
 
+The `tests` folder has two test programs for the board on the DragonDOS
+disk `MMUT.DSK`. Turn on iMMUnity, load the disk, then type
+`LOAD"MMUTEST.BIN"` or `LOAD"SPEED.BIN"`, and then `EXEC`.
+
+ * `MMUTEST.BIN` writes a pattern to 280 KiB of board RAM and then
+   reads it back, at each SAM speed. It shows the number of bad bytes
+   for each speed: `S=0000 A=0000 F=0000` is a pass.
+ * `SPEED.BIN` counts loop passes during 50 video frames and shows the
+   count in hex on the last line. Run it, then `POKE65495,0` (fast
+   when the address is high) or `POKE65497,0` (fast), and run it again.
+
+The results on a MiSTer DE10-Nano (12/2026):
+
+| SAM speed | MMUTEST | SPEED | Ratio |
+|---|---|---|---|
+| Slow | 0 errors | `C67E` | 1.00 |
+| Fast when the address is high (`POKE65495,0`) | 0 errors | `F820` | 1.25 |
+| Fast (`POKE65497,0`) | 0 errors | `8D1C` | 2.00 |
+
+In fast mode the count is more than 16 bits, so it shows `8D1C` for
+`$18D1C`. The address-dependent mode is only 1.25 times faster here,
+because the program runs at `$2000`. NitrOS-9 Level 2 with the iMMUnity
+also starts and runs after each of the two POKEs.
+
+To build the programs again, use lwasm with `--format=raw`. Then add the
+9-byte DragonDOS header with load and exec address `$2000`.
+
 ### IDE hard disk (HDB-DOS, OS-9, NitrOS-9)
 
 Set **Hard Disk (IDE)** to On. The option shows when the disk controller
