@@ -5,6 +5,8 @@ set_global_assignment -name SDC_FILE rtl/mc6809i.sdc
 set_global_assignment -name VHDL_FILE rtl/CPU09/cpu09l_128a.vhd
 set_global_assignment -name VERILOG_FILE rtl/pll.v
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/dragoncoco.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/mpi.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/ssfm/ssfm.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/ssfm/ssfm_pll.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/ssfm/ssfm_vdp.sv
 set_global_assignment -name QIP_FILE rtl/ssfm/vdp/vdp.qip

@@ -181,95 +181,63 @@ wire [7:0] fdc_dout;
 wire we = ~cpu_rw & clk_E;
 wire WR_CK_ENA;   // from the SAM: one clk near the end of E
 
-// Multi-Pak interface. The slot switch starts in slot 4 (the disk
-// controller). Software selects the slot for ROM and CART (CTS, bits 5-4)
-// and the slot for cartridge I/O (SCS, bits 1-0) at $FF7F.
+// Multi-Pak interface (rtl/mpi.sv). Slot 4 holds the disk controller.
 localparam [1:0] DISK_SLOT = 2'd3;
-reg [1:0] mpi_cts;
-reg [1:0] mpi_scs;
-wire mpi_cs = mpi_enabled && cpu_addr == 16'hFF7F;
-wire [7:0] mpi_routes = {2'b00, mpi_cts, 2'b00, mpi_scs};
+wire mpi_cs;
+wire [7:0] mpi_routes;
+wire [1:0] mpi_cts, mpi_scs;
+
+mpi multipak (
+  .clk(clk),
+  .reset_n(reset_n),
+  .enabled(mpi_enabled),
+  .cpu_addr(cpu_addr),
+  .cpu_rw(cpu_rw),
+  .cpu_dout(cpu_dout),
+  .write_strobe(WR_CK_ENA),
+  .reg_cs(mpi_cs),
+  .reg_dout(mpi_routes),
+  .cts(mpi_cts),
+  .scs(mpi_scs)
+);
+
 wire disk_rom_selected = !mpi_enabled || mpi_cts == DISK_SLOT;
 wire disk_io_selected  = !mpi_enabled || mpi_scs == DISK_SLOT;
-
-always @(posedge clk) begin
-  if (!reset_n) begin
-    mpi_cts <= DISK_SLOT;
-    mpi_scs <= DISK_SLOT;
-  end else if (mpi_cs && !cpu_rw && WR_CK_ENA) begin
-    mpi_cts <= cpu_dout[5:4];
-    mpi_scs <= cpu_dout[1:0];
-  end
-end
 
 // No slot answers cartridge I/O when the disk controller is not selected.
 assign io_out = disk_io_selected ? fdc_dout : 8'hFF;
 
-// SuperSprite FM+ in slot 1. Its four VDP ports are at $FF58-$FF5B when
-// SCS selects slot 1. $FF7E (or $FF5E with SCS on slot 1) switches
-// between the Dragon picture (bit 0 set) and the V9958 picture.
-(* altera_attribute = "-name SYNCHRONIZER_IDENTIFICATION FORCED" *) reg [1:0] vdp_lock_sync;
-always @(posedge clk)
-  vdp_lock_sync <= {vdp_lock_sync[0], vdp_locked};
-
-wire ssfm_active = mpi_enabled && ssfm_enabled && vdp_lock_sync[1];
-wire ssfm_slot = ssfm_active && mpi_scs == 2'd0;
-wire ssfm_ports = ssfm_slot && cpu_addr[15:2] == 14'h3fd6;   // V9958 $FF58-$FF5B
-wire ssfm_fm = ssfm_slot && cpu_addr[15:1] == 15'h7fab;      // YM2413 $FF56-$FF57
-wire ssfm_psg = ssfm_slot && cpu_addr[15:1] == 15'h7fae;     // YM2149 $FF5C-$FF5D
-wire ssfm_psg_read = ssfm_psg && cpu_addr[0];
-wire ssfm_mux = ssfm_active && (cpu_addr == 16'hff7e || (mpi_scs == 2'd0 && cpu_addr == 16'hff5e));
-reg ssfm_native_video;
-always @(posedge clk) begin
-  if (!reset_n || !ssfm_active) ssfm_native_video <= 1;
-  else if (ssfm_mux && !cpu_rw && WR_CK_ENA) ssfm_native_video <= cpu_dout[0];
-end
-assign ssfm_display = ssfm_active &&
-                      (ssfm_video_source == 2'd2 || (ssfm_video_source == 2'd0 && !ssfm_native_video));
-
-// The CPU sets its address and write data as E falls. Send the access
-// two clocks later: a read then has most of the cycle to come back.
-reg ssfm_e_d;
-reg [1:0] ssfm_issue;
-always @(posedge clk) begin
-  ssfm_e_d <= clk_E;
-  ssfm_issue <= {ssfm_issue[0], ssfm_e_d & ~clk_E};
-end
-
-wire ssfm_nmi;
+// SuperSprite FM+ in Multi-Pak slot 1 (rtl/ssfm/ssfm.sv).
+wire ssfm_cs, ssfm_nmi;
 wire [7:0] ssfm_data;
 
-ssfm_vdp supersprite (
-  .clk_cpu(clk),
-  .clk_vdp(clk_vdp),
-  .reset(!reset_n || !ssfm_active),
-  .cpu_access(ssfm_ports && ssfm_issue[1]),
-  .cpu_write(!cpu_rw),
-  .cpu_port(cpu_addr[1:0]),
-  .cpu_data(cpu_dout),
-  .cpu_response(ssfm_data),
-  .cpu_nmi(ssfm_nmi),
-  .video_ce(ssfm_pixel),
-  .video(ssfm_video)
-);
-
-wire [7:0] ssfm_psg_data;
-
-ssfm_audio supersprite_audio (
+ssfm supersprite (
   .clk(clk),
-  .reset(!reset_n || !ssfm_active),
-  .fm_write(ssfm_fm && !cpu_rw && WR_CK_ENA),
-  .psg_write(ssfm_psg && !cpu_rw && WR_CK_ENA),
-  .port_data(cpu_addr[0]),
-  .cpu_data(cpu_dout),
+  .clk_vdp(clk_vdp),
+  .reset_n(reset_n),
+  .enabled(mpi_enabled && ssfm_enabled),
+  .vdp_locked(vdp_locked),
+  .slot_selected(mpi_scs == 2'd0),
+  .cpu_addr(cpu_addr),
+  .cpu_rw(cpu_rw),
+  .cpu_dout(cpu_dout),
+  .clk_e(clk_E),
+  .write_strobe(WR_CK_ENA),
+  .active(),
+  .read_cs(ssfm_cs),
+  .read_data(ssfm_data),
+  .nmi(ssfm_nmi),
   .joy_a({joy1[5:4], joy1[0], joy1[1], joy1[2], joy1[3]}),
   .joy_b({joy2[5:4], joy2[0], joy2[1], joy2[2], joy2[3]}),
-  .psg_data(ssfm_psg_data),
+  .video_source(ssfm_video_source),
+  .display(ssfm_display),
+  .pixel(ssfm_pixel),
+  .video(ssfm_video),
   .fm_sample(ssfm_fm_sample),
   .psg_sample(ssfm_psg_sample)
 );
 
-assign nmi = disk_nmi || (ssfm_active && ssfm_nmi);
+assign nmi = disk_nmi || ssfm_nmi;
 
 
 wire [7:0] keyboard_data;
@@ -285,9 +253,7 @@ wire [7:0] cpu_din;
 always_comb begin
    priority case (1'b1)
      mpi_cs:  cpu_din =  mpi_routes;
-     ssfm_ports: cpu_din = ssfm_data;
-     ssfm_psg_read: cpu_din = ssfm_psg_data;
-     ssfm_fm || ssfm_psg: cpu_din = 8'hff;
+     ssfm_cs:    cpu_din = ssfm_data;
      ram_cs:  cpu_din =  ram_dout;
      rom8_cs: cpu_din =  rom8_dout2;
      romA_cs: cpu_din =  rom8_dout2;  // rom8 is now 16K, from 0x8000 to 0xBFFF
@@ -324,9 +290,7 @@ wire [7:0] cpu_din64;
 always_comb begin
    priority case (1'b1)
      mpi_cs:     cpu_din64 =  mpi_routes;
-     ssfm_ports: cpu_din64 = ssfm_data;
-     ssfm_psg_read: cpu_din64 = ssfm_psg_data;
-     ssfm_fm || ssfm_psg: cpu_din64 = 8'hff;
+     ssfm_cs:    cpu_din64 = ssfm_data;
      ram_cs:     cpu_din64 =  ram_dout;
      rom8_cs:    cpu_din64 =  rom8_64_1_2 ;
      romC_cs:    cpu_din64 =  romC_dout2;

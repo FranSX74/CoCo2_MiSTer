@@ -1,7 +1,7 @@
 # The SuperSprite FM+ V9958 runs on its own clock. Only the first stage of
 # a toggle, interrupt, lock or reset synchronizer sees an asynchronous input.
 set ssfm_sync_first [get_registers -nowarn {
-    *|*dragoncoco*|vdp_lock_sync[0]
+    *|*ssfm:*|vdp_lock_sync[0]
     *|*ssfm_vdp*|ack_sync[0]
     *|*ssfm_vdp*|nmi_sync[0]
     *|*ssfm_vdp*|request_sync[0]
