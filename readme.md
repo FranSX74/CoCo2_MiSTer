@@ -28,6 +28,12 @@ This core implements a Tandy Color Computer 2 (CoCo2) including:
  * Cartridge Support
  * Disk support
 
+### CPU
+
+The OSD option CPU selects a Motorola 6809 or a Hitachi 6309. The machine resets when you change it.
+
+The 6309 mode adds the 6309 registers (E, F, W, Q, V, MD), its instructions, its index modes, emulation and native modes, and the traps for illegal op-codes and division by zero. Bus cycles follow the XRoar 6309 emulation. In 6809 mode the CPU works as before, with one exception: SWI now takes 19 cycles, as on a real 6809, instead of 20.
+
 ### ROMS
 
 This core needs ROMS, that you may build from files you find easely on colorcomputerarchive (or elsewhere)

@@ -9,6 +9,7 @@ module dragoncoco(
   input hard_reset,
   input dragon,
   input dragon64,
+  input cpu6309,    // 1 = Hitachi 6309 CPU
   input kblayout,
 
   // video signals
@@ -238,7 +239,8 @@ mc6809i cpu(
   //.nHALT(dragon ? 1'b1 : ~halt),
   .nHALT(~halt),
   .nRESET(reset_n),
-  .nDMABREQ(1)
+  .nDMABREQ(1),
+  .cpu6309(cpu6309)
 );
 
 

@@ -258,6 +258,7 @@ localparam CONF_STR = {
 	"OA,Swap Joysticks,Off,On;",
 	"-;",
 	"O89,Machine,CoCo2,Dragon32,Dragon64;",
+	"OO,CPU,6809,6309;",
 //	"O7,Turbo,Off,On;",			// Code left in place for menu based activation / deactivation
 	"-;",
 `ifdef USE_OVERLAY
@@ -478,6 +479,7 @@ reg machine_select_reset;
 reg [3:0]reset_count;
 reg [1:0] hard_reset_state = 2'b00;
 reg disk_cart_enabled, disk_cart_enabled_r;
+reg cpu6309, cpu6309_r;
 //wire disk_cart_enabled = status[14] & status[9:8]==2'b00;
 reg hard_reset;
 
@@ -489,6 +491,8 @@ begin
  dragon   <= (status[9:8]!=2'b00);
  disk_cart_enabled <= (status[14]);
  disk_cart_enabled_r <= disk_cart_enabled;
+ cpu6309 <= status[24];
+ cpu6309_r <= cpu6309;
 
  if (hard_reset_r!=status[23])
  begin
@@ -503,6 +507,9 @@ begin
 							  //switching systems
 							  // SRH 1/26/25 Added back in to reset whenever system changes [dragon, dragon32, coco2]
  end
+
+ if (cpu6309_r!=cpu6309)
+	reset_count<=4'b1111;     // reset the machine when the CPU type changes
 
  if (disk_cart_enabled_r!=disk_cart_enabled)
  begin
@@ -547,6 +554,7 @@ dragoncoco dragoncoco(
   .hard_reset(hard_reset),
   .dragon(dragon),
   .dragon64(dragon64),
+  .cpu6309(cpu6309),
   .kblayout(~status[22]),
   .red(red),
   .green(green),
