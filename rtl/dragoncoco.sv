@@ -31,7 +31,11 @@ module dragoncoco(
   input overscan,
 
 
-  input uart_din,  // not connected yet
+  input uart_rx,
+  input uart_cts_n,
+  output uart_tx,
+  output uart_rts_n,
+  output uart_dtr_n,
 
   // keyboard
   input [10:0] ps2_key,
@@ -134,6 +138,8 @@ wire cpu_adv_valid_addr;
 wire cpu_busy;
 wire cpu_last_inst_cycle;
 wire irq;
+wire pia_irq, acia_irq_n;
+assign irq = pia_irq | (dragon64 & ~acia_irq_n);
 wire firq;
 wire cart_firq;
 
@@ -198,7 +204,7 @@ pia_portb_out[2] switches between the rom and alternative rom chip
 assign pia_cs = dragon64 ? pia_64_cs : pia_orig_cs ;             
 
 wire pia_64_cs= ~cpu_addr[2] & pia_orig_cs;
-wire acia_cs = cpu_addr[2] &  pia_orig_cs ;
+wire acia_cs = dragon64 & cpu_addr[2] & pia_orig_cs;
 
 /* because of the tristate nature of the real hardware, and one pin having a resistor
    pulling it high, we wired the output of DDRB2 to this logic, and it seems to swap 
@@ -211,7 +217,7 @@ always_comb begin
      ram_cs:     cpu_din64 =  ram_dout;
      rom8_cs:    cpu_din64 =  rom8_64_1_2 ;
      romC_cs:    cpu_din64 =  romC_dout2;
-	  acia_cs:    cpu_din64 =  acia_dout;
+	  acia_cs:    cpu_din64 =  acia_read_data;
      pia_cs:     cpu_din64 =  pia_dout2;
      pia1_cs:    cpu_din64 =  pia1_dout2;
      io_cs:      cpu_din64 =  io_out;
@@ -521,7 +527,7 @@ pia6520 pia(
   .addr(cpu_addr[1:0]),
   .strobe(pia_cs),
   .we(we),
-  .irq(irq),
+  .irq(pia_irq),
   .porta_in(kb_rows),
   .porta_out(),
   .portb_in(),
@@ -765,13 +771,42 @@ dac dac(
 
 );
 
-//dragon 64 has a serial module wired in based on addr[2] - this module is a stub that returns values to make things work 
+// The Dragon 64 ACIA uses a 1.8432 MHz crystal.
 wire [7:0] acia_dout;
-acia acia (
-   .clk(clk),
-   .addr(cpu_addr[2:0]),
-   .data(acia_dout)
-  );
+reg [7:0] acia_read_data;
+wire acia_clk_en;
+// The CPU consumes the byte at falling E. Keep the output after chip select drops.
+always @(posedge clk)
+    if (acia_cs && clk_E && cpu_rw) acia_read_data <= acia_dout;
+wire acia_reset = ~reset_n | ~dragon64;
+reg [1:0] acia_input_sync = 2'b11;
+reg [1:0] acia_cts_sync = 2'b11;
+always @(posedge clk) begin
+    acia_input_sync <= {acia_input_sync[0], uart_rx};
+    acia_cts_sync <= {acia_cts_sync[0], uart_cts_n};
+end
+
+CEGen #(.SYSTEM_CLOCK(32'd57_272_727), .OUT_CLOCK(32'd1_843_200))
+acia_clock(acia_reset, clk, acia_clk_en);
+
+gen_uart_mos_6551 acia (
+    .reset(acia_reset),
+    .clk(clk),
+    .clk_en(acia_clk_en),
+    .din(cpu_dout),
+    .dout(acia_dout),
+    .rnw(cpu_rw),
+    .cs(acia_cs & clk_E),
+    .rs(cpu_addr[1:0]),
+    .irq_n(acia_irq_n),
+    .cts_n(acia_cts_sync[1]),
+    .dcd_n(1'b0),
+    .dsr_n(1'b0),
+    .dtr_n(uart_dtr_n),
+    .rts_n(uart_rts_n),
+    .rx(acia_input_sync[1]),
+    .tx(uart_tx)
+);
 
 
 //
