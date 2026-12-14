@@ -2209,7 +2209,6 @@ begin
             a_nxt = {8{b[7]}};
             cc_nxt[CC_N_BIT] = b[7];
             cc_nxt[CC_Z_BIT] = (b == 8'H00);
-            cc_nxt[CC_V_BIT] = 1'b0;
         end
         8'H3A:
             x_nxt = x + b;
@@ -4524,6 +4523,13 @@ begin
         addr_nxt = (Inst1[1]) ? u : s;
         
         CpuState_nxt = CPUSTATE_PSH_ACTION;
+        if ((tmp[8:0] == 9'H000) & (NextState == CPUSTATE_FETCH_I1))
+        begin
+            // PSHS / PSHU with an empty mask: 5 cycles, as on a real 6809
+            rAVMA = 1'b1;
+            rLIC = 1'b1;
+            CpuState_nxt = CPUSTATE_FETCH_I1;
+        end
     end    
 
     CPUSTATE_PSH_ACTION:
