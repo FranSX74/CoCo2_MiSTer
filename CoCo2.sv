@@ -192,12 +192,15 @@ assign AUDIO_S = 0;
 assign AUDIO_L = AUDIO_R;
 wire signed [15:0] ssfm_fm_sample;
 wire [9:0] ssfm_psg_sample;
-// Leave headroom for both SuperSprite chips. The MiSTer audio path
-// removes the DC offset.
-wire signed [16:0] ssfm_mix = 17'sd16384 + $signed({2'b00, sound_pad[15:1]}) +
-                              ($signed({ssfm_fm_sample[15], ssfm_fm_sample}) >>> 2) +
-                              $signed({4'b0000, ssfm_psg_sample, 3'b000});
-assign AUDIO_R = ssfm_enabled ? ssfm_mix[15:0] : sound_pad;
+// FM and PSG have the same balance as in MSX_MiSTer. The sum saturates
+// at the limits of the unsigned output. The MiSTer audio path removes
+// the DC offset.
+wire signed [17:0] ssfm_mix = 18'sd16384 + $signed({3'b000, sound_pad[15:1]}) +
+                              ($signed({{2{ssfm_fm_sample[15]}}, ssfm_fm_sample}) >>> 1) +
+                              $signed({5'b00000, ssfm_psg_sample, 3'b000});
+wire [15:0] ssfm_out = ssfm_mix[17] ? 16'h0000 :
+                       ssfm_mix[16] ? 16'hffff : ssfm_mix[15:0];
+assign AUDIO_R = ssfm_enabled ? ssfm_out : sound_pad;
 wire sndout;
 
 // sound is mixed:
