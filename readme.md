@@ -28,6 +28,19 @@ This core implements a Tandy Color Computer 2 (CoCo2) including:
  * Cartridge Support
  * Disk support
 
+### Multi-Pak
+
+Set **Multi-Pak** to On, then use **Multi-Pak Cartridges** to load plain
+8 KiB or 16 KiB cartridge ROMs into slots 1 to 3. The disk controller and
+its ROM are in slot 4. At reset, slot 4 is selected.
+
+The register at `$FF7F` selects the slots. Bits 5-4 select the slot for ROM
+and CART (CTS). Bits 1-0 select the slot for cartridge I/O (SCS). The
+register numbers the slots 0 to 3. For example, `$30` keeps the disk ROM
+and selects slot 1 for I/O. `$33` selects the disk controller for both.
+Only the disk controller answers cartridge I/O. Slots 1 to 3 supply only
+ROM and CART.
+
 ### ROMS
 
 This core needs ROMS, that you may build from files you find easely on colorcomputerarchive (or elsewhere)

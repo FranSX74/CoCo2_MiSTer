@@ -222,9 +222,14 @@ assign VIDEO_ARY = (!ar) ? 13'd3 : 13'd9;
 localparam CONF_STR = {
 	"CoCo2;;",
 	"-;",
-	"OE,Cart Slot,Cartridge,Disk;",
+	"H4OE,Cart Slot,Cartridge,Disk;",
+	"OT,Multi-Pak,Off,On;",
+	"h4P2,Multi-Pak Cartridges;",
+	"h4P2F3,CCCROM,Load Cartridge Slot 1;",
+	"h4P2F4,CCCROM,Load Cartridge Slot 2;",
+	"h4P2F5,CCCROM,Load Cartridge Slot 3;",
 	"-;",
-	"H1F1,CCCROM,Load Cartridge;",
+	"H4H1F1,CCCROM,Load Cartridge;",
 	"H2S0,DSK,Load Disk Drive 0;",
 	"H2S1,DSK,Load Disk Drive 1;",
 	"H2S2,DSK,Load Disk Drive 2;",
@@ -285,7 +290,8 @@ wire [31:0] status;
 wire [10:0] ps2_key;
 wire        ioctl_download;
 wire        ioctl_wr;
-wire [15:0] ioctl_addr;
+wire [26:0] ioctl_transfer_addr;
+wire [15:0] ioctl_addr = ioctl_transfer_addr[15:0];
 wire  [7:0] ioctl_data;
 wire  [7:0] ioctl_index;
 
@@ -325,11 +331,11 @@ hps_io #(.CONF_STR(CONF_STR),.VDNUM(5),.BLKSZ(2)) hps_io
 
 	.buttons(buttons),
 	.status(status),
-	.status_menumask({dragon,~disk_cart_enabled,disk_cart_enabled,status[12]}),
+	.status_menumask({mpi_enabled,dragon,~disk_cart_enabled,disk_cart_enabled,status[12]}),
 
 	.ioctl_download(ioctl_download),
 	.ioctl_wr(ioctl_wr),
-	.ioctl_addr(ioctl_addr),
+	.ioctl_addr(ioctl_transfer_addr),
 	.ioctl_dout(ioctl_data),
 	.ioctl_index(ioctl_index),
 
@@ -375,7 +381,7 @@ pll pll
 	.locked(locked)
 );
 
-wire reset = RESET | status[0] | buttons[1] | (ioctl_download & ioctl_index == 1) | machine_select_reset;
+wire reset = RESET | status[0] | buttons[1] | (ioctl_download & (ioctl_index == 1 | (mpi_enabled & ioctl_index >= 3 & ioctl_index <= 5))) | machine_select_reset;
 
 /////////////////////// ADC Module  //////////////////////////////
 
@@ -478,6 +484,7 @@ reg machine_select_reset;
 reg [3:0]reset_count;
 reg [1:0] hard_reset_state = 2'b00;
 reg disk_cart_enabled, disk_cart_enabled_r;
+reg mpi_enabled, mpi_enabled_r;
 //wire disk_cart_enabled = status[14] & status[9:8]==2'b00;
 reg hard_reset;
 
@@ -487,7 +494,9 @@ begin
  machine_select_reset <=1'b0;
  dragon64 <= (status[9:8]==2'b10);
  dragon   <= (status[9:8]!=2'b00);
- disk_cart_enabled <= (status[14]);
+ mpi_enabled <= status[29];
+ mpi_enabled_r <= mpi_enabled;
+ disk_cart_enabled <= status[14] | status[29];   // the Multi-Pak has the disk controller in slot 4
  disk_cart_enabled_r <= disk_cart_enabled;
 
  if (hard_reset_r!=status[23])
@@ -504,7 +513,7 @@ begin
 							  // SRH 1/26/25 Added back in to reset whenever system changes [dragon, dragon32, coco2]
  end
 
- if (disk_cart_enabled_r!=disk_cart_enabled)
+ if (disk_cart_enabled_r!=disk_cart_enabled || mpi_enabled_r!=mpi_enabled)
  begin
 	reset_count<=4'b1111;
 	hard_reset_state = 2'b01; // for now don't force hard reset when
@@ -600,6 +609,8 @@ dragoncoco dragoncoco(
 
   // we load the disk ROM instead of cart ram
   .disk_cart_enabled(disk_cart_enabled),
+  .mpi_enabled(mpi_enabled),
+  .ioctl_oversize(|ioctl_transfer_addr[26:16]),
   
   .img_mounted(img_mounted), 	// signaling that new image has been mounted
   .img_readonly(img_readonly), 	// mounted as read only. valid only for active bit in img_mounted
