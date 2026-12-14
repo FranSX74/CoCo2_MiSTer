@@ -77,6 +77,13 @@ module dragoncoco(
   input disk_cart_enabled,
   input mpi_enabled,          // Multi-Pak interface: cartridges in slots 1-3, disk in slot 4
   input ioctl_oversize,       // the current download is larger than 64 KiB
+  input ssfm_enabled,         // SuperSprite FM+ video in Multi-Pak slot 1
+  input [1:0] ssfm_video_source, // 0 = software, 1 = Dragon, 2 = V9958
+  input clk_vdp,              // 21.477 MHz V9958 clock
+  input vdp_locked,
+  output ssfm_display,        // show the V9958 picture
+  output ssfm_pixel,          // V9958 pixel enable in the clk domain
+  output [22:0] ssfm_video,   // {R6, G6, B6, HS, VS, HBL, VBL, field}
   input				CLK50MHZ,
 
   // SD block level interface
@@ -122,6 +129,7 @@ assign clk_Q_out = clk_Q;
 wire clk_enable ;
 
 wire nmi; 
+wire disk_nmi;
 wire halt; 
 
 wire clk_E, clk_Q;
@@ -188,6 +196,52 @@ end
 // No slot answers cartridge I/O when the disk controller is not selected.
 assign io_out = disk_io_selected ? fdc_dout : 8'hFF;
 
+// SuperSprite FM+ in slot 1. Its four VDP ports are at $FF58-$FF5B when
+// SCS selects slot 1. $FF7E (or $FF5E with SCS on slot 1) switches
+// between the Dragon picture (bit 0 set) and the V9958 picture.
+(* altera_attribute = "-name SYNCHRONIZER_IDENTIFICATION FORCED" *) reg [1:0] vdp_lock_sync;
+always @(posedge clk)
+  vdp_lock_sync <= {vdp_lock_sync[0], vdp_locked};
+
+wire ssfm_active = mpi_enabled && ssfm_enabled && vdp_lock_sync[1];
+wire ssfm_ports = ssfm_active && mpi_scs == 2'd0 && cpu_addr[15:2] == 14'h3fd6;
+wire ssfm_mux = ssfm_active && (cpu_addr == 16'hff7e || (mpi_scs == 2'd0 && cpu_addr == 16'hff5e));
+reg ssfm_native_video;
+always @(posedge clk) begin
+  if (!reset_n || !ssfm_active) ssfm_native_video <= 1;
+  else if (ssfm_mux && !cpu_rw && WR_CK_ENA) ssfm_native_video <= cpu_dout[0];
+end
+assign ssfm_display = ssfm_active &&
+                      (ssfm_video_source == 2'd2 || (ssfm_video_source == 2'd0 && !ssfm_native_video));
+
+// The CPU sets its address and write data as E falls. Send the access
+// two clocks later: a read then has most of the cycle to come back.
+reg ssfm_e_d;
+reg [1:0] ssfm_issue;
+always @(posedge clk) begin
+  ssfm_e_d <= clk_E;
+  ssfm_issue <= {ssfm_issue[0], ssfm_e_d & ~clk_E};
+end
+
+wire ssfm_nmi;
+wire [7:0] ssfm_data;
+
+ssfm_vdp supersprite (
+  .clk_cpu(clk),
+  .clk_vdp(clk_vdp),
+  .reset(!reset_n || !ssfm_active),
+  .cpu_access(ssfm_ports && ssfm_issue[1]),
+  .cpu_write(!cpu_rw),
+  .cpu_port(cpu_addr[1:0]),
+  .cpu_data(cpu_dout),
+  .cpu_response(ssfm_data),
+  .cpu_nmi(ssfm_nmi),
+  .video_ce(ssfm_pixel),
+  .video(ssfm_video)
+);
+
+assign nmi = disk_nmi || (ssfm_active && ssfm_nmi);
+
 
 wire [7:0] keyboard_data;
 wire [7:0] kb_cols, kb_rows;
@@ -200,8 +254,9 @@ wire [7:0] cpu_din;
 
 // always @(posedge clk)
 always_comb begin
-   unique case (1'b1)
+   priority case (1'b1)
      mpi_cs:  cpu_din =  mpi_routes;
+     ssfm_ports: cpu_din = ssfm_data;
      ram_cs:  cpu_din =  ram_dout;
      rom8_cs: cpu_din =  rom8_dout2;
      romA_cs: cpu_din =  rom8_dout2;  // rom8 is now 16K, from 0x8000 to 0xBFFF
@@ -236,8 +291,9 @@ wire acia_cs = cpu_addr[2] &  pia_orig_cs ;
 wire [7:0] cpu_din64;
 
 always_comb begin
-   unique case (1'b1)
+   priority case (1'b1)
      mpi_cs:     cpu_din64 =  mpi_routes;
+     ssfm_ports: cpu_din64 = ssfm_data;
      ram_cs:     cpu_din64 =  ram_dout;
      rom8_cs:    cpu_din64 =  rom8_64_1_2 ;
      romC_cs:    cpu_din64 =  romC_dout2;
@@ -419,7 +475,9 @@ always @(posedge clk) begin
 end
 
 wire [1:0] rom_cart_slot = mpi_enabled ? mpi_cts : 2'd3;
-wire rom_cart_loaded = !disk_rom_selected || !mpi_enabled ? cart_loaded[rom_cart_slot] : 1'b0;
+// The SuperSprite in slot 1 has no ROM.
+wire rom_cart_loaded = !mpi_enabled ? cart_loaded[rom_cart_slot] :
+                       !disk_rom_selected && !(ssfm_enabled && mpi_cts == 2'd0) && cart_loaded[rom_cart_slot];
 wire rom_cart_upper = cpu_addr[13] && (!mpi_enabled || cart_16k[rom_cart_slot]);
 
 dpram #(.addr_width_g(16), .data_width_g(8)) romC(
@@ -864,7 +922,7 @@ fdc coco_fdc(
     .DATA_IN(cpu_dout),                    // data in
     .DATA_HDD(fdc_dout),                // data out
     .HALT(fdc_halt),                       // DMA request [dragon is no halt]
-    .NMI_09(nmi),
+    .NMI_09(disk_nmi),
     .FIRQ(cart_firq),
 
 //    FDC host r/w handling
