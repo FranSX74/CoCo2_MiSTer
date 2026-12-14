@@ -16,3 +16,11 @@ if {[get_collection_size $osd_regs] > 0} {
     set_multicycle_path -from $osd_regs -to $clk_sys_regs -setup -end 4
     set_multicycle_path -from $osd_regs -to $clk_sys_regs -hold -end 3
 }
+
+# The CPU writes the Multi-Pak slot register in a write cycle. The new
+# value selects the data for later read cycles only.
+set mpi_regs [get_registers -nowarn {*|mpi_scs[*] *|mpi_cts[*]}]
+if {[get_collection_size $mpi_regs] > 0 && [get_collection_size $cpu_regs] > 0} {
+    set_multicycle_path -from $mpi_regs -to $cpu_regs -setup -end 4
+    set_multicycle_path -from $mpi_regs -to $cpu_regs -hold -end 3
+}
