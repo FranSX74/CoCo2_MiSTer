@@ -10,8 +10,9 @@ if {[get_collection_size $cpu_regs] > 0} {
 }
 
 # The OSD machine options change only together with a reset of the machine.
-set osd_regs [get_registers -nowarn {*|cpu6309 *|mpi_enabled *|ssfm_enabled *|disk_cart_enabled *|dragon64 *|dragon}]
-if {[get_collection_size $osd_regs] > 0 && [get_collection_size $cpu_regs] > 0} {
-    set_multicycle_path -from $osd_regs -to $cpu_regs -setup -end 4
-    set_multicycle_path -from $osd_regs -to $cpu_regs -hold -end 3
+# The SuperSprite VDP lock changes only when its PLL starts.
+set osd_regs [get_registers -nowarn {*|cpu6309 *|mpi_enabled *|ssfm_enabled *|disk_cart_enabled *|dragon64 *|dragon *|vdp_lock_sync[1]}]
+if {[get_collection_size $osd_regs] > 0} {
+    set_multicycle_path -from $osd_regs -to $clk_sys_regs -setup -end 4
+    set_multicycle_path -from $osd_regs -to $clk_sys_regs -hold -end 3
 }
