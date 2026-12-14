@@ -46,6 +46,12 @@ This core implements a Tandy Color Computer 2 (CoCo2) including:
  * Cartridge Support
  * Disk support
 
+The Dragon is a PAL machine, so it does not show NTSC artifact colours.
+With **Artifact** set to Auto (the default), the core shows artifact
+colours on the CoCo 2 and not on the Dragon. Set it to On for an NTSC
+Dragon, for example the Tano Dragon. Set it to Off for black and white
+on both machines.
+
 ### Serial port (Dragon 64)
 
 The Dragon 64 has a 6551 ACIA at `$FF04`-`$FF07`. The core connects it to

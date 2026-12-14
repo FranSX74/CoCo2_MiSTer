@@ -125,7 +125,7 @@ localparam CONF_STR = {
 	"P1OJ,Aspect ratio,Original,Full Screen;",
 	"P1OFH,Scandoubler Fx,None,HQ2x,CRT 25%,CRT 50%,CRT 75%;", 
 	"P1O4,Overscan,Hidden,Visible;",
-	"P1O3,Artifact,Enable,Disable;",
+	"P1O[36:35],Artifact,Auto,On,Off;",
 	"P1O2,Artifact Phase,Normal,Reverse;",
 //	"O58,Count Offset,1,2,3,4;",
 	"-;",
@@ -511,7 +511,7 @@ dragoncoco dragoncoco(
   .casdout(status[12] ? adc_cassette_bit : casdout),
   .cas_relay(cas_relay),
   .artifact_phase(status[2]),
-  .artifact_enable(~status[3]),
+  .artifact_enable(status[36:35]==2'd1 || (status[36:35]==2'd0 && !dragon)),
   .overscan(status[4]),
 //  .count_offset(status[8:5]),
 
