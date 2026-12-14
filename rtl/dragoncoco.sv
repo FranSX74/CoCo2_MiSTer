@@ -79,6 +79,8 @@ module dragoncoco(
   // DISK
   //
   input disk_cart_enabled,
+  input mpi_enabled,          // Multi-Pak interface: cartridges in slots 1-3, disk in slot 4
+  input ioctl_oversize,       // the current download is larger than 64 KiB
   input				CLK50MHZ,
 
   // SD block level interface
@@ -163,8 +165,34 @@ reg [7:0] pia_dout2;
 wire [7:0] pia1_dout;
 reg [7:0] pia1_dout2;
 wire [7:0] io_out;
+wire [7:0] fdc_dout;
 
 wire we = ~cpu_rw & clk_E;
+wire WR_CK_ENA;   // from the SAM: one clk near the end of E
+
+// Multi-Pak interface. The slot switch starts in slot 4 (the disk
+// controller). Software selects the slot for ROM and CART (CTS, bits 5-4)
+// and the slot for cartridge I/O (SCS, bits 1-0) at $FF7F.
+localparam [1:0] DISK_SLOT = 2'd3;
+reg [1:0] mpi_cts;
+reg [1:0] mpi_scs;
+wire mpi_cs = mpi_enabled && cpu_addr == 16'hFF7F;
+wire [7:0] mpi_routes = {2'b00, mpi_cts, 2'b00, mpi_scs};
+wire disk_rom_selected = !mpi_enabled || mpi_cts == DISK_SLOT;
+wire disk_io_selected  = !mpi_enabled || mpi_scs == DISK_SLOT;
+
+always @(posedge clk) begin
+  if (!reset_n) begin
+    mpi_cts <= DISK_SLOT;
+    mpi_scs <= DISK_SLOT;
+  end else if (mpi_cs && !cpu_rw && WR_CK_ENA) begin
+    mpi_cts <= cpu_dout[5:4];
+    mpi_scs <= cpu_dout[1:0];
+  end
+end
+
+// No slot answers cartridge I/O when the disk controller is not selected.
+assign io_out = disk_io_selected ? fdc_dout : 8'hFF;
 
 
 wire [7:0] keyboard_data;
@@ -179,6 +207,7 @@ wire [7:0] cpu_din;
 // always @(posedge clk)
 always_comb begin
    unique case (1'b1)
+     mpi_cs:  cpu_din =  mpi_routes;
      ram_cs:  cpu_din =  ram_dout;
      rom8_cs: cpu_din =  rom8_dout2;
      romA_cs: cpu_din =  rom8_dout2;  // rom8 is now 16K, from 0x8000 to 0xBFFF
@@ -214,6 +243,7 @@ wire [7:0] cpu_din64;
 
 always_comb begin
    unique case (1'b1)
+     mpi_cs:     cpu_din64 =  mpi_routes;
      ram_cs:     cpu_din64 =  ram_dout;
      rom8_cs:    cpu_din64 =  rom8_64_1_2 ;
      romC_cs:    cpu_din64 =  romC_dout2;
@@ -356,37 +386,65 @@ reg [7:0] rom8_64_1_2;
 wire [7:0] rom8_64_1;
 
 
-// there must be another solution
-reg cart_loaded;
+// Cartridge ROMs. Bank 3 holds the standalone cartridge (Multi-Pak off).
+// Banks 0-2 hold Multi-Pak slots 1-3. Slot 4 is the disk controller ROM.
+reg [3:0] cart_loaded = 4'b0000;
+reg [3:0] cart_16k = 4'b0000;
 wire disk_cart_enabled_d ; // to detect disk_cart_enabled changes
 wire ioctl_download_d ; // to detect ioctl_download changes
 
+wire load_cart = !mpi_enabled && ioctl_index[5:0] == 1;
+wire load_mpi_cart = mpi_enabled && ioctl_index[5:0] >= 3 && ioctl_index[5:0] <= 5;
+wire [1:0] load_slot = load_mpi_cart ? ioctl_index[1:0] - 2'd3 : 2'd3;
+reg [1:0] download_slot;
+reg download_valid, download_16k;
+
 always @(posedge clk) begin
   disk_cart_enabled_d <= disk_cart_enabled ;
-  ioctl_download_d <= ioctl_download ;  
-   if (~ioctl_download & ioctl_download_d & load_cart) 
-    cart_loaded <= ioctl_addr > 15'h100;  // there is an image there if not 0
-   else if (disk_cart_enabled)
-    cart_loaded <= 1'b0; //SRH 1/26/25 no FIRQ on disk
+  ioctl_download_d <= ioctl_download ;
+  if (ioctl_download && load_mpi_cart) begin
+    download_slot <= load_slot;
+    if (!ioctl_download_d) begin
+      download_valid <= 1'b0;
+      download_16k <= 1'b0;
+    end
+    // A Multi-Pak ROM is a plain 8 KiB or 16 KiB image.
+    if (ioctl_wr) begin
+      download_valid <= !ioctl_oversize && (ioctl_addr == 16'h1FFF || ioctl_addr == 16'h3FFF);
+      download_16k <= ioctl_addr[13];
+    end
+  end
+  if (~ioctl_download & ioctl_download_d & load_cart)
+    cart_loaded[3] <= ioctl_addr > 15'h100;  // there is an image there if not 0
+  else if (disk_cart_enabled)
+    cart_loaded[3] <= 1'b0; //SRH 1/26/25 no FIRQ on disk
+  if (~ioctl_download & ioctl_download_d & load_mpi_cart) begin
+    cart_loaded[download_slot] <= download_valid;
+    cart_16k[download_slot] <= download_16k;
+  end
 end
-  
-wire load_cart = ioctl_index[5:0] == 1;
 
-dpram #(.addr_width_g(14), .data_width_g(8)) romC(
+wire [1:0] rom_cart_slot = mpi_enabled ? mpi_cts : 2'd3;
+wire rom_cart_loaded = !disk_rom_selected || !mpi_enabled ? cart_loaded[rom_cart_slot] : 1'b0;
+wire rom_cart_upper = cpu_addr[13] && (!mpi_enabled || cart_16k[rom_cart_slot]);
+
+dpram #(.addr_width_g(16), .data_width_g(8)) romC(
   .clock_a(clk),
-  .address_a(cpu_addr[13:0]),
+  .address_a({rom_cart_slot, rom_cart_upper, cpu_addr[12:0]}),
   .q_a(romC_cart_dout),
-  .enable_a(romC_cs & cart_loaded),  // if no cart, no enable, so we can dismount it for real
+  .enable_a(romC_cs & rom_cart_loaded),  // if no cart, no enable, so we can dismount it for real
 
   .clock_b(clk),
-  .address_b(ioctl_addr[13:0]),
+  .address_b({load_slot, ioctl_addr[13:0]}),
   .data_b(ioctl_data),
-  .wren_b(ioctl_wr & load_cart)
+  .wren_b(ioctl_wr & (load_cart | (load_mpi_cart & ~ioctl_oversize & ioctl_addr[15:14] == 2'b00)))
 );
 
 
 //assign romC_dout = disk_cart_enabled ? (dragon ? romC_dragondisk_dout :romC_disk_dout ) : romC_cart_dout;
-assign romC_dout = disk_cart_enabled ? romC_disk_dout : romC_cart_dout;
+assign romC_dout = !mpi_enabled ? (disk_cart_enabled ? romC_disk_dout : romC_cart_dout) :
+                   rom_cart_loaded ? romC_cart_dout :
+                   disk_rom_selected ? romC_disk_dout : 8'hFF;
 
 wire [2:0] s_device_select;
 
@@ -440,7 +498,6 @@ end
 			// SAM is now generating the clocks E & Q 
 			// the signal clk_enable used to pace the clock at the correct speed has to be extracted from SAM
 			
-wire	WR_CK_ENA;
 wire 	VClk;
 
 
@@ -567,7 +624,7 @@ pia6520 pia1(
   .ca1_in(dragon64?1'b1:1'b0), // from dragon64 schematic - this should be held high
   .ca2_in(),
 //  .cb1_in(cart_loaded & reset_n & clk_Q), // cartridge inserted
-  .cb1_in(disk_cart_enabled & dragon ? cart_firq : cart_loaded & reset_n & clk_Q), // cartridge inserted 
+  .cb1_in(disk_cart_enabled & disk_rom_selected & dragon ? cart_firq : rom_cart_loaded & reset_n & clk_Q), // cartridge inserted 
   .cb2_in(),
   .ca2_out(cas_relay),
   .cb2_out(snden),
@@ -826,13 +883,13 @@ assign	halt = dragon ? 1'b0 : fdc_halt;
 
 assign 	dragon_addr2 = dragon_addr3 && ~(dragon && cpu_addr[2]) ; 
 assign 	dragon_addr3 = dragon ^ cpu_addr[3] ;
-assign   ff40_write = (WR_CK_ENA && io_cs && ({cpu_rw, dragon_addr3, cpu_addr[2:0]} == 5'b00000));
+assign   ff40_write = (WR_CK_ENA && disk_io_selected && io_cs && ({cpu_rw, dragon_addr3, cpu_addr[2:0]} == 5'b00000));
 
-assign   FF40_read =            ({io_cs, dragon_addr3, cpu_addr[2:0]} == 5'h10);
-assign   wd1793_data_read =    (io_cs && dragon_addr2);
+assign   FF40_read =            disk_io_selected && ({io_cs, dragon_addr3, cpu_addr[2:0]} == 5'h10);
+assign   wd1793_data_read =    (disk_io_selected && io_cs && dragon_addr2);
 
-assign   wd1793_read =        (cpu_rw && io_cs && dragon_addr2 && (clk_E || clk_Q));
-assign   wd1793_write =        (~cpu_rw && io_cs && dragon_addr2 && WR_CK_ENA);
+assign   wd1793_read =        (cpu_rw && disk_io_selected && io_cs && dragon_addr2 && (clk_E || clk_Q));
+assign   wd1793_write =        (~cpu_rw && disk_io_selected && io_cs && dragon_addr2 && WR_CK_ENA);
 
 fdc coco_fdc(
     .CLK(clk),                     // clock
@@ -840,7 +897,7 @@ fdc coco_fdc(
     .RESET_N(reset_n),                       // async reset
     .ADDRESS(cpu_addr[1:0]),               // i/o port addr for wd1793 & FF48+
     .DATA_IN(cpu_dout),                    // data in
-    .DATA_HDD(io_out),                  // data out
+    .DATA_HDD(fdc_dout),                // data out
     .HALT(fdc_halt),                       // DMA request [dragon is no halt]
     .NMI_09(nmi),
     .FIRQ(cart_firq),
