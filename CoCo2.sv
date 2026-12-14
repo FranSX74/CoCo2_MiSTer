@@ -186,7 +186,6 @@ assign UART_TXD = dragon64 ? acia_tx : 1'b1;
 assign UART_RTS = !dragon64 || acia_rts_n;
 assign UART_DTR = !dragon64 || acia_dtr_n;
 assign {SD_SCK, SD_MOSI, SD_CS} = 'Z;
-assign {SDRAM_DQ, SDRAM_A, SDRAM_BA, SDRAM_CLK, SDRAM_CKE, SDRAM_DQML, SDRAM_DQMH, SDRAM_nWE, SDRAM_nCAS, SDRAM_nRAS, SDRAM_nCS} = 'Z;
 assign {DDRAM_CLK, DDRAM_BURSTCNT, DDRAM_ADDR, DDRAM_DIN, DDRAM_BE, DDRAM_RD, DDRAM_WE} = '0;
 
 assign VGA_DISABLE = 0;
@@ -279,6 +278,7 @@ localparam CONF_STR = {
 	"-;",
 	"O89,Machine,CoCo2,Dragon32,Dragon64;",
 	"OO,CPU,6809,6309;",
+	"O[33],iMMUnity (2MB),Off,On;",
 //	"O7,Turbo,Off,On;",			// Code left in place for menu based activation / deactivation
 	"-;",
 `ifdef USE_OVERLAY
@@ -511,6 +511,7 @@ reg disk_cart_enabled, disk_cart_enabled_r;
 reg mpi_enabled, mpi_enabled_r;
 reg ssfm_enabled, ssfm_enabled_r;
 reg cpu6309, cpu6309_r;
+reg immunity_enabled, immunity_enabled_r;
 //wire disk_cart_enabled = status[14] & status[9:8]==2'b00;
 reg hard_reset;
 
@@ -528,6 +529,8 @@ begin
  disk_cart_enabled_r <= disk_cart_enabled;
  cpu6309 <= status[24];
  cpu6309_r <= cpu6309;
+ immunity_enabled <= status[33];
+ immunity_enabled_r <= immunity_enabled;
 
  if (hard_reset_r!=status[23])
  begin
@@ -543,8 +546,8 @@ begin
 							  // SRH 1/26/25 Added back in to reset whenever system changes [dragon, dragon32, coco2]
  end
 
- if (cpu6309_r!=cpu6309)
-	reset_count<=4'b1111;     // reset the machine when the CPU type changes
+ if (cpu6309_r!=cpu6309 || immunity_enabled_r!=immunity_enabled)
+	reset_count<=4'b1111;     // reset the machine when the CPU type or the MMU changes
 
  if (disk_cart_enabled_r!=disk_cart_enabled || mpi_enabled_r!=mpi_enabled || ssfm_enabled_r!=ssfm_enabled)
  begin
@@ -593,6 +596,12 @@ dragoncoco dragoncoco(
   .dragon(dragon),
   .dragon64(dragon64),
   .cpu6309(cpu6309),
+  .immunity_enabled(immunity_enabled),
+  .immunity_req(immunity_req),
+  .immunity_we(immunity_we),
+  .immunity_addr(immunity_addr),
+  .immunity_wdata(immunity_wdata),
+  .immunity_rdata(immunity_rdata),
   .kblayout(~status[22]),
   .red(red),
   .green(green),
@@ -690,24 +699,56 @@ wire locked;
 wire [24:0] sdram_addr;
 wire [7:0] sdram_data;
 wire sdram_rd;
+wire immunity_req, immunity_we;
+wire [20:0] immunity_addr;
+wire [7:0] immunity_wdata, immunity_rdata;
+wire [24:0] sdr_addr;
+wire [7:0] sdr_wdata;
+wire [15:0] sdr_rdata;
+wire sdr_rd, sdr_we, sdr_ready;
 wire load_tape = ioctl_index[5:0] == 2;
 reg [24:0] tape_end;
 always @(posedge clk_sys) begin
  if (load_tape) tape_end <= ioctl_addr;
 end
 
+// The SDRAM holds the cassette image (from address 0) and the iMMUnity
+// board RAM (2 MiB from $1000000).
+sdram_arbiter sdram_arbiter
+(
+	.clk(clk_sys),
+	.a_req(immunity_req),
+	.a_we(immunity_we),
+	.a_addr({4'b1000, immunity_addr}),
+	.a_wdata(immunity_wdata),
+	.a_rdata(immunity_rdata),
+	.b_rd(sdram_rd),
+	.b_addr(sdram_addr),
+	.b_rdata(sdram_data),
+	.dl_active(ioctl_download & load_tape),
+	.dl_we(ioctl_wr & load_tape),
+	.dl_addr(ioctl_addr),
+	.dl_data(ioctl_data),
+	.addr(sdr_addr),
+	.wdata(sdr_wdata),
+	.rd(sdr_rd),
+	.we(sdr_we),
+	.rdata(sdr_rdata),
+	.ready(sdr_ready)
+);
+
 sdram sdram
 (
 	.*,
 	.init(~locked),
 	.clk(clk_sys),
-	.addr(ioctl_download ? ioctl_addr : sdram_addr),
+	.addr(sdr_addr),
 	.wtbt(0),
-	.dout(sdram_data),
-	.din(ioctl_data),
-	.rd(sdram_rd),
-	.we(ioctl_wr & load_tape),
-	.ready()
+	.dout(sdr_rdata),
+	.din({8'h00, sdr_wdata}),
+	.rd(sdr_rd),
+	.we(sdr_we),
+	.ready(sdr_ready)
 );
 
 

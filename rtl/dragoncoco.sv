@@ -83,6 +83,12 @@ module dragoncoco(
   input mpi_enabled,          // Multi-Pak interface: cartridges in slots 1-3, disk in slot 4
   input ioctl_oversize,       // the current download is larger than 64 KiB
   input ssfm_enabled,         // SuperSprite FM+ video in Multi-Pak slot 1
+  input immunity_enabled,     // iMMUnity MMU with 2 MiB of board RAM
+  output immunity_req,        // board RAM access (one clk)
+  output immunity_we,
+  output [20:0] immunity_addr,
+  output [7:0] immunity_wdata,
+  input [7:0] immunity_rdata,
   input [1:0] ssfm_video_source, // 0 = software, 1 = Dragon, 2 = V9958
   input clk_vdp,              // 21.477 MHz V9958 clock
   input vdp_locked,
@@ -143,7 +149,9 @@ wire clk_E, clk_Q;
 
 
 wire [7:0] cpu_dout;
-wire [15:0] cpu_addr;
+wire [15:0] cpu_addr_cpu;   // address from the CPU
+wire cpu_rw_cpu;
+wire [15:0] cpu_addr;       // address on the machine bus, after the iMMUnity
 wire cpu_rw;
 wire cpu_bs;
 wire cpu_ba;
@@ -180,6 +188,30 @@ wire [7:0] fdc_dout;
 
 wire we = ~cpu_rw & clk_E;
 wire WR_CK_ENA;   // from the SAM: one clk near the end of E
+
+// iMMUnity MMU (rtl/immunity.sv), between the CPU and the SAM.
+wire immunity_cs;
+wire [7:0] immunity_data;
+
+immunity mmu (
+  .clk(clk),
+  .reset_n(reset_n),
+  .enabled(immunity_enabled),
+  .cpu_addr(cpu_addr_cpu),
+  .cpu_rw(cpu_rw_cpu),
+  .cpu_dout(cpu_dout),
+  .clk_e(clk_E),
+  .write_strobe(WR_CK_ENA),
+  .bus_addr(cpu_addr),
+  .bus_rw(cpu_rw),
+  .read_cs(immunity_cs),
+  .read_data(immunity_data),
+  .ext_req(immunity_req),
+  .ext_we(immunity_we),
+  .ext_addr(immunity_addr),
+  .ext_wdata(immunity_wdata),
+  .ext_rdata(immunity_rdata)
+);
 
 // Multi-Pak interface (rtl/mpi.sv). Slot 4 holds the disk controller.
 localparam [1:0] DISK_SLOT = 2'd3;
@@ -252,6 +284,7 @@ wire [7:0] cpu_din;
 // always @(posedge clk)
 always_comb begin
    priority case (1'b1)
+     immunity_cs: cpu_din = immunity_data;
      mpi_cs:  cpu_din =  mpi_routes;
      ssfm_cs:    cpu_din = ssfm_data;
      ram_cs:  cpu_din =  ram_dout;
@@ -289,6 +322,7 @@ wire [7:0] cpu_din64;
 
 always_comb begin
    priority case (1'b1)
+     immunity_cs: cpu_din64 = immunity_data;
      mpi_cs:     cpu_din64 =  mpi_routes;
      ssfm_cs:    cpu_din64 = ssfm_data;
      ram_cs:     cpu_din64 =  ram_dout;
@@ -306,8 +340,8 @@ mc6809i cpu(
   .clk(clk),
   .D(dragon64?cpu_din64:cpu_din),
   .DOut(cpu_dout),
-  .ADDR(cpu_addr),
-  .RnW(cpu_rw),
+  .ADDR(cpu_addr_cpu),
+  .RnW(cpu_rw_cpu),
   .E(clk_E),
   .Q(clk_Q),
   .BS(cpu_bs),

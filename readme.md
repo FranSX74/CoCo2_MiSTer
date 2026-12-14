@@ -7,6 +7,7 @@ This is a fork of the official MiSTer CoCo2 core
  * A Multi-Pak interface with three cartridge slots and the disk controller
  * The SuperSprite FM+ cartridge: V9958 video, YM2413 (FM) and YM2149 (PSG)
  * A Hitachi 6309 CPU option, and fixes to the 6809
+ * The iMMUnity MMU with 2 MiB of RAM, for NitrOS-9 Level 2
 
 The official core does not include these changes. Send bug reports for
 the extensions to this fork, not to the official core.
@@ -101,6 +102,24 @@ The VDP in `rtl/ssfm/vdp` is the ESE VDP from MSX_MiSTer. IKAOPLL and
 JT49 in `rtl/ssfm/sound` also come from MSX_MiSTer. Their licenses and
 source headers hold the copyright and redistribution terms.
 
+### iMMUnity
+
+Set **iMMUnity (2MB)** to On to add an iMMUnity memory board (by Jim
+Brain). The machine resets when you change this option. The board gives
+a CoCo 3 style MMU and 2 MiB of RAM, for NitrOS-9 Level 2 on the
+Dragon 32/64 and the CoCo 2:
+
+ * `$FF90` INIT0: bit 6 turns the MMU on, bit 3 pins `$FExx`, bit 7 = 0
+   takes the vectors at `$FFE0`-`$FFFF` from board RAM.
+ * `$FF91` INIT1: bit 0 selects task 0 or task 1.
+ * `$FFA0`-`$FFA7` and `$FFA8`-`$FFAF`: the block for each 8 KiB page of
+   task 0 and task 1. Blocks `$38`-`$3F` are the machine's own 64 KiB.
+
+A reset turns the MMU off. The board RAM is in the MiSTer SDRAM, so this
+option needs an SDRAM module. The behaviour follows the XRoar emulation.
+NitrOS-9 has a Level 2 build for it (`recipes/immunity/dragon` for the
+Dragon 64, `recipes/immunity/floppy` for the CoCo 2).
+
 ### CPU
 
 The OSD option CPU selects a Motorola 6809 or a Hitachi 6309. The machine resets when you change it.
@@ -123,6 +142,8 @@ other boards, for example SiDi128 or Senhor.
 
  * `rtl/mc6809i.v`: 6809/6309 CPU. The input `cpu6309` selects the CPU.
  * `rtl/mpi.sv`: Multi-Pak slot register at `$FF7F`.
+ * `rtl/immunity.sv`: iMMUnity MMU. It needs an external RAM port for the
+   2 MiB of board RAM (`rtl/sdram_arbiter.sv` shares the MiSTer SDRAM).
  * `rtl/ssfm/ssfm.sv`: SuperSprite FM+ (address decoder, video switch,
    V9958 in `ssfm_vdp.sv`, YM2413 and YM2149 in `ssfm_audio.sv`).
  * `rtl/gen_uart.v`: 6551 ACIA. `rtl/cegen.v` makes its 1.8432 MHz clock enable.
