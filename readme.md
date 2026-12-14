@@ -1,13 +1,29 @@
+# Dragon / CoCo2 core for MiSTer, with extensions
 
+This is a fork of the official MiSTer CoCo2 core
+(https://github.com/MiSTer-devel/CoCo2_MiSTer). It adds:
 
-# MiSTer Tandy Color Computer 2 (CoCo2)  and Dragon 32
+ * The Dragon 64 serial port (6551 ACIA) on the MiSTer UART
+ * A Multi-Pak interface with three cartridge slots and the disk controller
+ * The SuperSprite FM+ cartridge: V9958 video, YM2413 (FM) and YM2149 (PSG)
+ * A Hitachi 6309 CPU option, and fixes to the 6809
 
-Originally started by:
+The official core does not include these changes. Send bug reports for
+the extensions to this fork, not to the official core.
 
-https://github.com/pcornier/coco2
-
-Completeted by dshadoff, alanswx,  pcornier, shodge12, and theflynn49.
+The original core was started by https://github.com/pcornier/coco2 and
+completed by dshadoff, alanswx, pcornier, shodge12, and theflynn49.
 Regression tests by Kathleen.
+
+### Installation
+
+Copy the newest `releases/CoCo2Plus_YYYYMMDD.rbf` to `/media/fat/_Computer`
+on the MiSTer SD card. The file has its own name, so the official core
+and its updates do not replace it. Both cores can stay installed.
+
+The core uses the same ROM files and the same `games/CoCo2` folder as the
+official core (see ROMS below). It also uses the same configuration file.
+The new options are off in a configuration from the official core.
 
 ### Tandy Color 2
 
@@ -27,6 +43,21 @@ This core implements a Tandy Color Computer 2 (CoCo2) including:
  * Sound
  * Cartridge Support
  * Disk support
+
+### Serial port (Dragon 64)
+
+The Dragon 64 has a 6551 ACIA at `$FF04`-`$FF07`. The core connects it to
+the MiSTer UART, with TX, RX, RTS, CTS and DTR. The ACIA clock is
+1.8432 MHz, as on the real machine, so all 6551 baud rates work.
+
+Select the UART mode and speed in the MiSTer main menu (UART mode). The
+core header gives 300 to 19200 baud. Use MidiLink in modem mode to
+connect to the internet, for example to a BBS with a terminal program.
+Use RTS/CTS flow control above 2400 baud. With XON/XOFF a slow program
+can lose characters, because the sender stops too late.
+
+The ACIA interrupt goes to IRQ. On the CoCo2 and the Dragon 32 the serial
+port is off.
 
 ### Multi-Pak
 
@@ -74,7 +105,43 @@ source headers hold the copyright and redistribution terms.
 
 The OSD option CPU selects a Motorola 6809 or a Hitachi 6309. The machine resets when you change it.
 
-The 6309 mode adds the 6309 registers (E, F, W, Q, V, MD), its instructions, its index modes, emulation and native modes, and the traps for illegal op-codes and division by zero. Bus cycles follow the XRoar 6309 emulation. In 6809 mode the CPU works as before, with one exception: SWI now takes 19 cycles, as on a real 6809, instead of 20.
+The 6309 mode adds the 6309 registers (E, F, W, Q, V, MD), its instructions, its index modes, emulation and native modes, and the traps for illegal op-codes and division by zero. Bus cycles follow the XRoar 6309 emulation. These fixes also apply in 6809 mode:
+
+ * SWI takes 19 cycles, as on a real 6809, not 20.
+ * SWI3 uses its own vector at `$FFF2`.
+ * PSHS and PSHU with an empty register list take 5 cycles.
+ * DAA sets V as a real 6809 does.
+
+Tests compare the CPU with the XRoar 6809 and 6309 emulation, instruction
+by instruction, with random programs.
+
+### Porting to other FPGA boards
+
+Each extension is a separate module with a plain bus interface. The
+modules do not use the MiSTer framework (`sys/`), so you can use them on
+other boards, for example SiDi128 or Senhor.
+
+ * `rtl/mc6809i.v`: 6809/6309 CPU. The input `cpu6309` selects the CPU.
+ * `rtl/mpi.sv`: Multi-Pak slot register at `$FF7F`.
+ * `rtl/ssfm/ssfm.sv`: SuperSprite FM+ (address decoder, video switch,
+   V9958 in `ssfm_vdp.sv`, YM2413 and YM2149 in `ssfm_audio.sv`).
+ * `rtl/gen_uart.v`: 6551 ACIA. `rtl/cegen.v` makes its 1.8432 MHz clock enable.
+ * `rtl/dragoncoco.sv`: the machine. It connects the modules to the CPU bus.
+ * `CoCo2.sv`: the MiSTer top level (OSD, video and audio output, UART pins).
+
+Things to change on another board:
+
+ * `rtl/ssfm/ssfm_pll.sv` uses the Cyclone V `altera_pll` to make the
+   21.477 MHz V9958 clock from 50 MHz. Use the PLL of your FPGA.
+ * The V9958 VRAM uses 128 KiB of block RAM. A smaller FPGA needs the
+   VRAM in SDRAM.
+ * `ssfm_audio.sv` divides the 57.272727 MHz system clock by 16 to get
+   the 3.579545 MHz sound clock. Change the divider for another clock.
+ * The timing constraints are in `CoCo2.sdc` and `rtl/mc6809i.sdc`. The
+   6309 logic needs multicycle paths, because the CPU registers change
+   only once in each E cycle.
+ * The `altera_attribute` lines only mark synchronizers. Other tools
+   ignore them.
 
 ### ROMS
 
