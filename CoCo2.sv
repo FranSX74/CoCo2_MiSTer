@@ -189,7 +189,6 @@ assign {SD_SCK, SD_MOSI, SD_CS} = 'Z;
 assign {SDRAM_DQ, SDRAM_A, SDRAM_BA, SDRAM_CLK, SDRAM_CKE, SDRAM_DQML, SDRAM_DQMH, SDRAM_nWE, SDRAM_nCAS, SDRAM_nRAS, SDRAM_nCS} = 'Z;
 assign {DDRAM_CLK, DDRAM_BURSTCNT, DDRAM_ADDR, DDRAM_DIN, DDRAM_BE, DDRAM_RD, DDRAM_WE} = '0;
 
-assign VGA_F1 = 0;
 assign VGA_DISABLE = 0;
 assign VGA_SCALER = 0;
 
@@ -229,7 +228,9 @@ localparam CONF_STR = {
 	"H4OE,Cart Slot,Cartridge,Disk;",
 	"OT,Multi-Pak,Off,On;",
 	"h4P2,Multi-Pak Cartridges;",
-	"h4P2F3,CCCROM,Load Cartridge Slot 1;",
+	"h4P2OU,Slot 1 SuperSprite Video,Off,On;",
+	"h5P2O[32:31],Display,Automatic,Dragon,SuperSprite;",
+	"h4H5P2F3,CCCROM,Load Cartridge Slot 1;",
 	"h4P2F4,CCCROM,Load Cartridge Slot 2;",
 	"h4P2F5,CCCROM,Load Cartridge Slot 3;",
 	"-;",
@@ -290,7 +291,7 @@ localparam CONF_STR = {
 
 wire forced_scandoubler;
 wire  [1:0] buttons;
-wire [31:0] status;
+wire [127:0] status;
 wire [10:0] ps2_key;
 wire        ioctl_download;
 wire        ioctl_wr;
@@ -334,7 +335,7 @@ hps_io #(.CONF_STR(CONF_STR),.VDNUM(5),.BLKSZ(2)) hps_io
 
 	.buttons(buttons),
 	.status(status),
-	.status_menumask({mpi_enabled,dragon,~disk_cart_enabled,disk_cart_enabled,status[12]}),
+	.status_menumask({ssfm_enabled,mpi_enabled,dragon,~disk_cart_enabled,disk_cart_enabled,status[12]}),
 
 	.ioctl_download(ioctl_download),
 	.ioctl_wr(ioctl_wr),
@@ -382,6 +383,15 @@ pll pll
 	.rst(0),
 	.outclk_0(clk_sys),
 	.locked(locked)
+);
+
+wire clk_vdp, vdp_locked; // 21.477M for the SuperSprite V9958
+ssfm_pll ssfm_clock
+(
+	.refclk(CLK_50M),
+	.reset(RESET),
+	.clk_vdp(clk_vdp),
+	.locked(vdp_locked)
 );
 
 wire reset = RESET | status[0] | buttons[1] | (ioctl_download & (ioctl_index == 1 | (mpi_enabled & ioctl_index >= 3 & ioctl_index <= 5))) | machine_select_reset;
@@ -488,6 +498,7 @@ reg [3:0]reset_count;
 reg [1:0] hard_reset_state = 2'b00;
 reg disk_cart_enabled, disk_cart_enabled_r;
 reg mpi_enabled, mpi_enabled_r;
+reg ssfm_enabled, ssfm_enabled_r;
 //wire disk_cart_enabled = status[14] & status[9:8]==2'b00;
 reg hard_reset;
 
@@ -499,6 +510,8 @@ begin
  dragon   <= (status[9:8]!=2'b00);
  mpi_enabled <= status[29];
  mpi_enabled_r <= mpi_enabled;
+ ssfm_enabled <= status[29] & status[30];
+ ssfm_enabled_r <= ssfm_enabled;
  disk_cart_enabled <= status[14] | status[29];   // the Multi-Pak has the disk controller in slot 4
  disk_cart_enabled_r <= disk_cart_enabled;
 
@@ -516,7 +529,7 @@ begin
 							  // SRH 1/26/25 Added back in to reset whenever system changes [dragon, dragon32, coco2]
  end
 
- if (disk_cart_enabled_r!=disk_cart_enabled || mpi_enabled_r!=mpi_enabled)
+ if (disk_cart_enabled_r!=disk_cart_enabled || mpi_enabled_r!=mpi_enabled || ssfm_enabled_r!=ssfm_enabled)
  begin
 	reset_count<=4'b1111;
 	hard_reset_state = 2'b01; // for now don't force hard reset when
@@ -551,6 +564,9 @@ begin
  hard_reset_r<=status[23];
 end
 
+
+wire ssfm_display, ssfm_pixel;
+wire [22:0] ssfm_video;
 
 dragoncoco dragoncoco(
   .clk(clk_sys), // 50 mhz
@@ -618,6 +634,13 @@ dragoncoco dragoncoco(
   .disk_cart_enabled(disk_cart_enabled),
   .mpi_enabled(mpi_enabled),
   .ioctl_oversize(|ioctl_transfer_addr[26:16]),
+  .ssfm_enabled(ssfm_enabled),
+  .ssfm_video_source(status[32:31]),
+  .clk_vdp(clk_vdp),
+  .vdp_locked(vdp_locked),
+  .ssfm_display(ssfm_display),
+  .ssfm_pixel(ssfm_pixel),
+  .ssfm_video(ssfm_video),
   
   .img_mounted(img_mounted), 	// signaling that new image has been mounted
   .img_readonly(img_readonly), 	// mounted as read only. valid only for active bit in img_mounted
@@ -695,7 +718,7 @@ overlay  #( .RGB(24'hFFFFFF) ) coverlay
 	.i_b(blue),
 
 	.i_clk(clk_sys),
-	.i_pix(CE_PIXEL),
+	.i_pix(CE_PIXEL & !ssfm_display),
 	
 	.hcnt(HCount),
 	.vcnt(VCount),
@@ -716,9 +739,11 @@ assign CLK_VIDEO = clk_sys;
 
 wire [2:0] scale = status[17:15];
 wire [2:0] sl = scale ? scale - 1'd1 : 3'd0;
-wire       scandoubler = (scale || forced_scandoubler);
+wire       scandoubler = (scale || forced_scandoubler) && !ssfm_display;
 
-assign VGA_SL = sl[1:0];
+// The V9958 gives a 31 kHz-class picture of its own: no scan doubler.
+assign VGA_SL = ssfm_display ? 2'd0 : sl[1:0];
+assign VGA_F1 = ssfm_display && ssfm_video[0];
 
 wire freeze_sync;
 wire [3:0] sam_a01;
@@ -740,13 +765,17 @@ video_mixer #(.LINE_LENGTH(380), .GAMMA(1)) video_mixer
 
 	.CLK_VIDEO(CLK_VIDEO),
 	.CE_PIXEL(CE_PIXEL),
-   .ce_pix(vclk),
+   .ce_pix(ssfm_display ? ssfm_pixel : vclk),
 	//.scanlines(0),
 	.hq2x(scale==1),
 	//.mono(0),
-	.R(rr),
-	.G(gg),
-	.B(bb)
+	.R(ssfm_display ? {ssfm_video[22:17], ssfm_video[22:21]} : rr),
+	.G(ssfm_display ? {ssfm_video[16:11], ssfm_video[16:15]} : gg),
+	.B(ssfm_display ? {ssfm_video[10:5], ssfm_video[10:9]} : bb),
+	.HSync(ssfm_display ? ssfm_video[4] : HSync),
+	.VSync(ssfm_display ? ssfm_video[3] : VSync),
+	.HBlank(ssfm_display ? ssfm_video[2] : HBlank),
+	.VBlank(ssfm_display ? ssfm_video[1] : VBlank)
 	
 );
 

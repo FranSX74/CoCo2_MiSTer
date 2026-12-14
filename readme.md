@@ -39,7 +39,28 @@ and CART (CTS). Bits 1-0 select the slot for cartridge I/O (SCS). The
 register numbers the slots 0 to 3. For example, `$30` keeps the disk ROM
 and selects slot 1 for I/O. `$33` selects the disk controller for both.
 Only the disk controller answers cartridge I/O. Slots 1 to 3 supply only
-ROM and CART.
+ROM and CART, except for the SuperSprite FM+ in slot 1.
+
+### SuperSprite FM+ video
+
+With **Multi-Pak** On, set **Slot 1 SuperSprite Video** to On in the
+Multi-Pak menu. Slot 1 then holds a V9958 with 128 KiB of VRAM. Its four
+ports are at `$FF58`-`$FF5B` when SCS selects slot 1. Write 0 to `$FF7E`,
+or to `$FF5E` with SCS on slot 1, to show the V9958 picture. Write 1 to
+go back to the Dragon picture. The core starts with the Dragon picture.
+The V9958 interrupt goes to NMI.
+
+**Display** in the Multi-Pak menu selects the picture. **Automatic**
+lets the software select it with the switch above. **Dragon** and
+**SuperSprite** override the software. The override changes only the
+video output. When you set **Automatic** again, the picture that the
+software selected comes back.
+
+The CPU cannot wait for the V9958. The core sends each port access early
+in the CPU cycle, so that a read returns before E falls.
+
+The VDP in `rtl/ssfm/vdp` is the ESE VDP from MSX_MiSTer. Its source
+headers hold the copyright and redistribution terms.
 
 ### ROMS
 

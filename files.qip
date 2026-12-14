@@ -4,6 +4,10 @@ set_global_assignment -name VERILOG_FILE rtl/mc6809i.v
 set_global_assignment -name VHDL_FILE rtl/CPU09/cpu09l_128a.vhd
 set_global_assignment -name VERILOG_FILE rtl/pll.v
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/dragoncoco.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/ssfm/ssfm_pll.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/ssfm/ssfm_vdp.sv
+set_global_assignment -name QIP_FILE rtl/ssfm/vdp/vdp.qip
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/acia.sv
 set_global_assignment -name VERILOG_FILE rtl/cegen.v
 set_global_assignment -name VERILOG_FILE rtl/gen_uart.v
 set_global_assignment -name VERILOG_FILE rtl/ps2.v
@@ -25,3 +29,4 @@ set_global_assignment -name SYSTEMVERILOG_FILE rtl/wd1793.sv
 set_global_assignment -name VHDL_FILE rtl/OVO.vhd
 set_global_assignment -name QIP_FILE rtl/cassetteoverlay/cassetteoverlay.qip
 set_global_assignment -name SYSTEMVERILOG_FILE CoCo2.sv
+set_global_assignment -name SDC_FILE CoCo2.sdc
