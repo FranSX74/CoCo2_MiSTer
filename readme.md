@@ -41,9 +41,9 @@ and selects slot 1 for I/O. `$33` selects the disk controller for both.
 Only the disk controller answers cartridge I/O. Slots 1 to 3 supply only
 ROM and CART, except for the SuperSprite FM+ in slot 1.
 
-### SuperSprite FM+ video
+### SuperSprite FM+
 
-With **Multi-Pak** On, set **Slot 1 SuperSprite Video** to On in the
+With **Multi-Pak** On, set **Slot 1 SuperSprite FM+** to On in the
 Multi-Pak menu. Slot 1 then holds a V9958 with 128 KiB of VRAM. Its four
 ports are at `$FF58`-`$FF5B` when SCS selects slot 1. Write 0 to `$FF7E`,
 or to `$FF5E` with SCS on slot 1, to show the V9958 picture. Write 1 to
@@ -59,8 +59,16 @@ software selected comes back.
 The CPU cannot wait for the V9958. The core sends each port access early
 in the CPU cycle, so that a read returns before E falls.
 
-The VDP in `rtl/ssfm/vdp` is the ESE VDP from MSX_MiSTer. Its source
-headers hold the copyright and redistribution terms.
+The YM2413 (FM) takes the register address at `$FF56` and the data at
+`$FF57`. The YM2149 (PSG) takes the register address at `$FF5C` and
+reads or writes the data at `$FF5D`. Both need SCS on slot 1. The core
+mixes both chips with the Dragon sound. PSG ports A and B read the
+joysticks. FM writes wait in a 16-entry queue, so software can write
+the YM2413 faster than the chip accepts.
+
+The VDP in `rtl/ssfm/vdp` is the ESE VDP from MSX_MiSTer. IKAOPLL and
+JT49 in `rtl/ssfm/sound` also come from MSX_MiSTer. Their licenses and
+source headers hold the copyright and redistribution terms.
 
 ### ROMS
 
