@@ -2184,6 +2184,7 @@ endfunction
 task HInh0(input [7:0] op);
 reg [5:0] aop;
 begin
+    aop = 6'H00;
     case (op)
         8'H12: begin end
         8'H19:
@@ -2238,6 +2239,11 @@ reg            ns;
 reg            vs;
 reg            ovf;
 begin
+    n   = 32'H00000000;
+    dv  = 16'H0000;
+    ns  = 1'b0;
+    vs  = 1'b0;
+    ovf = 1'b0;
     if (q ? (dvsr == 16'H0000) : (dvsr[7:0] == 8'H00))
     begin
         // Division by zero: trap after 3 cycles
