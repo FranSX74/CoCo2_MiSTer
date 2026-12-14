@@ -27,8 +27,17 @@ if {[get_collection_size $mpi_regs] > 0 && [get_collection_size $cpu_regs] > 0} 
 
 # The iMMUnity registers change in a write cycle to the board's own
 # registers. The new mapping applies from the next CPU cycle.
-set mmu_regs [get_registers -nowarn {*|immunity:*|init0[*] *|immunity:*|init1[*] *|immunity:*|dat* *|immunity_enabled}]
+set mmu_regs [get_registers -nowarn {*|immunity:*|init0[*] *|immunity:*|init1[*] *|immunity:*|dat* *|immunity_enabled *|ide_enabled}]
 if {[get_collection_size $mmu_regs] > 0} {
     set_multicycle_path -from $mmu_regs -to $clk_sys_regs -setup -end 4
     set_multicycle_path -from $mmu_regs -to $clk_sys_regs -hold -end 3
+}
+
+# Peripheral read registers load early in the CPU cycle, a few clocks
+# after the access starts, and hold until E falls. The CPU takes the data
+# only when E falls.
+set read_regs [get_registers -nowarn {*|ssfm_vdp:*|cpu_response[*] *|sdram_arbiter:*|a_rdata[*] *|jt49:*|dout[*] *|ide:*|read_data[*]}]
+if {[get_collection_size $read_regs] > 0 && [get_collection_size $cpu_regs] > 0} {
+    set_multicycle_path -from $read_regs -to $cpu_regs -setup -end 4
+    set_multicycle_path -from $read_regs -to $cpu_regs -hold -end 3
 }

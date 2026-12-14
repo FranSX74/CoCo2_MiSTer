@@ -84,6 +84,15 @@ module dragoncoco(
   input ioctl_oversize,       // the current download is larger than 64 KiB
   input ssfm_enabled,         // SuperSprite FM+ video in Multi-Pak slot 1
   input immunity_enabled,     // iMMUnity MMU with 2 MiB of board RAM
+  input ide_enabled,          // IDE hard disk and HDB-DOS ROM in place of the disk ROM
+  input ide_img_mounted,
+  input ide_img_readonly,
+  input [63:0] ide_img_size,
+  output [31:0] ide_sd_lba,
+  output ide_sd_rd,
+  output ide_sd_wr,
+  input ide_sd_ack,
+  output [7:0] ide_sd_buff_din,
   output immunity_req,        // board RAM access (one clk)
   output immunity_we,
   output [20:0] immunity_addr,
@@ -236,8 +245,36 @@ mpi multipak (
 wire disk_rom_selected = !mpi_enabled || mpi_cts == DISK_SLOT;
 wire disk_io_selected  = !mpi_enabled || mpi_scs == DISK_SLOT;
 
+// IDE interface (rtl/ide.sv) at $FF50-$FF5F, in the disk controller slot.
+// The floppy controller keeps $FF40-$FF4F.
+wire ide_cs = ide_enabled && disk_io_selected && io_cs && cpu_addr[4];
+wire fdc_io_selected = disk_io_selected && !(ide_enabled && cpu_addr[4]);
+wire [7:0] ide_data;
+
+ide hard_disk (
+  .clk(clk),
+  .reset_n(reset_n),
+  .cs(ide_cs),
+  .addr(cpu_addr[3:0]),
+  .cpu_rw(cpu_rw),
+  .cpu_dout(cpu_dout),
+  .strobe(WR_CK_ENA),
+  .read_data(ide_data),
+  .img_mounted(ide_img_mounted),
+  .img_readonly(ide_img_readonly),
+  .img_size(ide_img_size),
+  .sd_lba(ide_sd_lba),
+  .sd_rd(ide_sd_rd),
+  .sd_wr(ide_sd_wr),
+  .sd_ack(ide_sd_ack),
+  .sd_buff_addr(sd_buff_addr),
+  .sd_buff_dout(sd_buff_dout),
+  .sd_buff_din(ide_sd_buff_din),
+  .sd_buff_wr(sd_buff_wr)
+);
+
 // No slot answers cartridge I/O when the disk controller is not selected.
-assign io_out = disk_io_selected ? fdc_dout : 8'hFF;
+assign io_out = !disk_io_selected ? 8'hFF : ide_cs ? ide_data : fdc_dout;
 
 // SuperSprite FM+ in Multi-Pak slot 1 (rtl/ssfm/ssfm.sv).
 wire ssfm_cs, ssfm_nmi;
@@ -454,8 +491,27 @@ dpram_1r1w #(24576, 15)  roms_disk   // 4th slot is unused so it's only 24K
 		
 		.rdclock(clk),
 		.rdaddress({dragon64, ~dragon64 & dragon, cpu_addr[12:0]}),
-		.q(romC_disk_dout)
+		.q(romC_disk_rom)
 );
+
+// HDB-DOS ROM (8 KiB, download index 6) for the IDE interface
+wire HDB_ROM_WR = ioctl_index[5:0] == 6'd6 && ioctl_wr;
+wire [7:0] romC_hdb_rom;
+
+dpram_1r1w #(8192, 13)  rom_hdbdos
+(
+		.wrclock(clk),
+		.wren(HDB_ROM_WR),
+		.wraddress(ioctl_addr[12:0]),
+		.data(ioctl_data[7:0]),
+
+		.rdclock(clk),
+		.rdaddress(cpu_addr[12:0]),
+		.q(romC_hdb_rom)
+);
+
+wire [7:0] romC_disk_rom;
+assign romC_disk_dout = ide_enabled ? romC_hdb_rom : romC_disk_rom;
 	
 	
 // 8k extended basic rom
@@ -967,13 +1023,13 @@ assign	halt = dragon ? 1'b0 : fdc_halt;
 
 assign 	dragon_addr2 = dragon_addr3 && ~(dragon && cpu_addr[2]) ; 
 assign 	dragon_addr3 = dragon ^ cpu_addr[3] ;
-assign   ff40_write = (WR_CK_ENA && disk_io_selected && io_cs && ({cpu_rw, dragon_addr3, cpu_addr[2:0]} == 5'b00000));
+assign   ff40_write = (WR_CK_ENA && fdc_io_selected && io_cs && ({cpu_rw, dragon_addr3, cpu_addr[2:0]} == 5'b00000));
 
-assign   FF40_read =            disk_io_selected && ({io_cs, dragon_addr3, cpu_addr[2:0]} == 5'h10);
-assign   wd1793_data_read =    (disk_io_selected && io_cs && dragon_addr2);
+assign   FF40_read =            fdc_io_selected && ({io_cs, dragon_addr3, cpu_addr[2:0]} == 5'h10);
+assign   wd1793_data_read =    (fdc_io_selected && io_cs && dragon_addr2);
 
-assign   wd1793_read =        (cpu_rw && disk_io_selected && io_cs && dragon_addr2 && (clk_E || clk_Q));
-assign   wd1793_write =        (~cpu_rw && disk_io_selected && io_cs && dragon_addr2 && WR_CK_ENA);
+assign   wd1793_read =        (cpu_rw && fdc_io_selected && io_cs && dragon_addr2 && (clk_E || clk_Q));
+assign   wd1793_write =        (~cpu_rw && fdc_io_selected && io_cs && dragon_addr2 && WR_CK_ENA);
 
 fdc coco_fdc(
     .CLK(clk),                     // clock

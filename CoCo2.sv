@@ -249,6 +249,10 @@ localparam CONF_STR = {
 	"H2S2,DSK,Load Disk Drive 2;",
 	"H2S3,DSK,Load Disk Drive 3;",
 	"-;",
+	"H2O[34],Hard Disk (IDE),Off,On;",
+	"h6FC6,ROM,Load HDB-DOS ROM;",
+	"h6SC5,IMGVHD,Mount Hard Disk;",
+	"-;",
 	"OC,Tape Input,File,ADC;",
     "-;",
 	"H0F2,CAS,Load Cassette;",
@@ -312,22 +316,31 @@ wire  [7:0] ioctl_data;
 wire  [7:0] ioctl_index;
 
 // SD block level interface
-wire	[4:0]  	img_mounted;
+// Drives 0-3 are floppies, 4 is the cassette save file, 5 is the IDE disk.
+wire	[5:0]  	img_mounted;
 wire				img_readonly;
-wire	[19:0] 	img_size;
+wire	[63:0] 	img_size;
 
 wire	[31:0] 	sd_lba[5];
 wire	[5:0] 	sd_blk_cnt[5];
 
 wire	[4:0]		sd_rd;
 wire	[4:0]		sd_wr;
-wire	[4:0]		sd_ack;
+wire	[5:0]		sd_ack;
 
 // SD byte level access. Signals for 2-PORT altsyncram.
 wire  [8:0] 	sd_buff_addr;
 wire  [7:0] 	sd_buff_dout;
 wire  [7:0] 	sd_buff_din[5];
 wire        	sd_buff_wr;
+
+wire	[31:0]	ide_sd_lba;
+wire				ide_sd_rd, ide_sd_wr;
+wire	[7:0]		ide_sd_buff_din;
+
+wire	[31:0] 	hps_sd_lba[6] = '{sd_lba[0], sd_lba[1], sd_lba[2], sd_lba[3], sd_lba[4], ide_sd_lba};
+wire	[5:0] 	hps_sd_blk_cnt[6] = '{sd_blk_cnt[0], sd_blk_cnt[1], sd_blk_cnt[2], sd_blk_cnt[3], sd_blk_cnt[4], 6'd0};
+wire	[7:0] 	hps_sd_buff_din[6] = '{sd_buff_din[0], sd_buff_din[1], sd_buff_din[2], sd_buff_din[3], sd_buff_din[4], ide_sd_buff_din};
 
 
 wire [31:0] joy1, joy2;
@@ -336,7 +349,7 @@ wire [15:0] joya1, joya2;
 wire [21:0] gamma_bus;
 
 
-hps_io #(.CONF_STR(CONF_STR),.VDNUM(5),.BLKSZ(2)) hps_io
+hps_io #(.CONF_STR(CONF_STR),.VDNUM(6),.BLKSZ(2)) hps_io
 (
 	.clk_sys(clk_sys),
 	.HPS_BUS(HPS_BUS),
@@ -346,7 +359,7 @@ hps_io #(.CONF_STR(CONF_STR),.VDNUM(5),.BLKSZ(2)) hps_io
 
 	.buttons(buttons),
 	.status(status),
-	.status_menumask({ssfm_enabled,mpi_enabled,dragon,~disk_cart_enabled,disk_cart_enabled,status[12]}),
+	.status_menumask({ide_enabled,ssfm_enabled,mpi_enabled,dragon,~disk_cart_enabled,disk_cart_enabled,status[12]}),
 
 	.ioctl_download(ioctl_download),
 	.ioctl_wr(ioctl_wr),
@@ -360,17 +373,17 @@ hps_io #(.CONF_STR(CONF_STR),.VDNUM(5),.BLKSZ(2)) hps_io
 	.img_readonly(img_readonly), 	// mounted as read only. valid only for active bit in img_mounted
 	.img_size(img_size),			// size of image in bytes. 1MB MAX!
 
-	.sd_lba(sd_lba),
-	.sd_blk_cnt(sd_blk_cnt), 		// number of blocks-1, total size ((sd_blk_cnt+1)*(1<<(BLKSZ+7))) must be <= 16384!
+	.sd_lba(hps_sd_lba),
+	.sd_blk_cnt(hps_sd_blk_cnt), 		// number of blocks-1, total size ((sd_blk_cnt+1)*(1<<(BLKSZ+7))) must be <= 16384!
 
-	.sd_rd(sd_rd),
-	.sd_wr(sd_wr),
+	.sd_rd({ide_sd_rd, sd_rd}),
+	.sd_wr({ide_sd_wr, sd_wr}),
 	.sd_ack(sd_ack),
 
 	// 	SD byte level access. Signals for 2-PORT altsyncram.
 	.sd_buff_addr(sd_buff_addr),
 	.sd_buff_dout(sd_buff_dout),
-	.sd_buff_din(sd_buff_din),
+	.sd_buff_din(hps_sd_buff_din),
 	.sd_buff_wr(sd_buff_wr),
 
 
@@ -405,7 +418,7 @@ ssfm_pll ssfm_clock
 	.locked(vdp_locked)
 );
 
-wire reset = RESET | status[0] | buttons[1] | (ioctl_download & (ioctl_index == 1 | (mpi_enabled & ioctl_index >= 3 & ioctl_index <= 5))) | machine_select_reset;
+wire reset = RESET | status[0] | buttons[1] | (ioctl_download & (ioctl_index == 1 | (mpi_enabled & ioctl_index >= 3 & ioctl_index <= 5) | ioctl_index == 6)) | machine_select_reset;
 
 /////////////////////// ADC Module  //////////////////////////////
 
@@ -512,6 +525,8 @@ reg mpi_enabled, mpi_enabled_r;
 reg ssfm_enabled, ssfm_enabled_r;
 reg cpu6309, cpu6309_r;
 reg immunity_enabled, immunity_enabled_r;
+reg ide_enabled, ide_enabled_r;
+reg hdb_download;
 //wire disk_cart_enabled = status[14] & status[9:8]==2'b00;
 reg hard_reset;
 
@@ -531,6 +546,9 @@ begin
  cpu6309_r <= cpu6309;
  immunity_enabled <= status[33];
  immunity_enabled_r <= immunity_enabled;
+ ide_enabled <= status[34];
+ ide_enabled_r <= ide_enabled;
+ hdb_download <= ioctl_download && ioctl_index[5:0] == 6'd6;
 
  if (hard_reset_r!=status[23])
  begin
@@ -546,10 +564,17 @@ begin
 							  // SRH 1/26/25 Added back in to reset whenever system changes [dragon, dragon32, coco2]
  end
 
+ // A new HDB-DOS ROM needs a cold start: BASIC looks for the disk ROM only then.
+ if (hdb_download && !(ioctl_download && ioctl_index[5:0] == 6'd6))
+ begin
+	reset_count<=4'b1111;
+	hard_reset_state = 2'b01;
+ end
+
  if (cpu6309_r!=cpu6309 || immunity_enabled_r!=immunity_enabled)
 	reset_count<=4'b1111;     // reset the machine when the CPU type or the MMU changes
 
- if (disk_cart_enabled_r!=disk_cart_enabled || mpi_enabled_r!=mpi_enabled || ssfm_enabled_r!=ssfm_enabled)
+ if (disk_cart_enabled_r!=disk_cart_enabled || mpi_enabled_r!=mpi_enabled || ssfm_enabled_r!=ssfm_enabled || ide_enabled_r!=ide_enabled)
  begin
 	reset_count<=4'b1111;
 	hard_reset_state = 2'b01; // for now don't force hard reset when
@@ -671,16 +696,26 @@ dragoncoco dragoncoco(
   .ssfm_fm_sample(ssfm_fm_sample),
   .ssfm_psg_sample(ssfm_psg_sample),
   
-  .img_mounted(img_mounted), 	// signaling that new image has been mounted
+  .img_mounted(img_mounted[4:0]), 	// signaling that new image has been mounted
   .img_readonly(img_readonly), 	// mounted as read only. valid only for active bit in img_mounted
-  .img_size(img_size),			// size of image in bytes. 1MB MAX!
+  .img_size(img_size[19:0]),			// size of image in bytes. 1MB MAX!
 
   .sd_lba(sd_lba),
   .sd_blk_cnt(sd_blk_cnt), 		// number of blocks-1, total size ((sd_blk_cnt+1)*(1<<(BLKSZ+7))) must be <= 16384!
 
   .sd_rd(sd_rd),
   .sd_wr(sd_wr),
-  .sd_ack(sd_ack),
+  .sd_ack(sd_ack[4:0]),
+
+  .ide_enabled(ide_enabled),
+  .ide_img_mounted(img_mounted[5]),
+  .ide_img_readonly(img_readonly),
+  .ide_img_size(img_size),
+  .ide_sd_lba(ide_sd_lba),
+  .ide_sd_rd(ide_sd_rd),
+  .ide_sd_wr(ide_sd_wr),
+  .ide_sd_ack(sd_ack[5]),
+  .ide_sd_buff_din(ide_sd_buff_din),
 
   // 	SD byte level access. Signals for 2-PORT altsyncram.
   .sd_buff_addr(sd_buff_addr),

@@ -8,6 +8,7 @@ This is a fork of the official MiSTer CoCo2 core
  * The SuperSprite FM+ cartridge: V9958 video, YM2413 (FM) and YM2149 (PSG)
  * A Hitachi 6309 CPU option, and fixes to the 6809
  * The iMMUnity MMU with 2 MiB of RAM, for NitrOS-9 Level 2
+ * An IDE hard disk for HDB-DOS, OS-9 and NitrOS-9
 
 The official core does not include these changes. Send bug reports for
 the extensions to this fork, not to the official core.
@@ -120,6 +121,29 @@ option needs an SDRAM module. The behaviour follows the XRoar emulation.
 NitrOS-9 has a Level 2 build for it (`recipes/immunity/dragon` for the
 Dragon 64, `recipes/immunity/floppy` for the CoCo 2).
 
+### IDE hard disk (HDB-DOS, OS-9, NitrOS-9)
+
+Set **Hard Disk (IDE)** to On. The option shows when the disk controller
+is present (Cart Slot = Disk, or Multi-Pak On). Then:
+
+ * **Load HDB-DOS ROM**: an 8 KiB HDB-DOS ROM for the Glenside IDE
+   interface, built for your machine (Dragon 64, Dragon 32 or CoCo 2).
+   It takes the place of the disk ROM. The machine does a cold start
+   after the load.
+ * **Mount Hard Disk**: a raw disk image of 512-byte sectors (`.IMG` or
+   `.VHD`), the same format as the XRoar `ide` cartridge uses.
+
+The MiSTer remembers both files and loads them when the core starts.
+
+The interface is a Glenside-style IDE at `$FF50`-`$FF5F`, in the disk
+controller slot (slot 4 with the Multi-Pak). `$FF50`-`$FF57` are the ATA
+registers. `$FF58` latches the high byte of the 16-bit data register.
+The floppy controller stays at `$FF40`-`$FF4F`, so OS-9 can still use
+its floppy drives. The drive gives LBA addressing only, with no CHS
+geometry. The NitrOS-9 driver `llide` and HDB-DOS work with it.
+
+NitrOS-9 has a Dragon 64 recipe for this disk (`recipes/d64/ide`).
+
 ### CPU
 
 The OSD option CPU selects a Motorola 6809 or a Hitachi 6309. The machine resets when you change it.
@@ -142,6 +166,8 @@ other boards, for example SiDi128 or Senhor.
 
  * `rtl/mc6809i.v`: 6809/6309 CPU. The input `cpu6309` selects the CPU.
  * `rtl/mpi.sv`: Multi-Pak slot register at `$FF7F`.
+ * `rtl/ide.sv`: Glenside IDE and one ATA disk. It uses a block device
+   port (512-byte blocks) like the MiSTer `hps_io` disk interface.
  * `rtl/immunity.sv`: iMMUnity MMU. It needs an external RAM port for the
    2 MiB of board RAM (`rtl/sdram_arbiter.sv` shares the MiSTer SDRAM).
  * `rtl/ssfm/ssfm.sv`: SuperSprite FM+ (address decoder, video switch,
