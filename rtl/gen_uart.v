@@ -730,6 +730,8 @@ reg [11:0] shift_reg;
 reg  [3:0] bit_cnt;
 reg        bit_en;
 reg        parity;
+reg        start_d;
+wire       load = start & ~start_d;
 
 always @(*) begin
 	if (!parity_en)
@@ -742,13 +744,17 @@ always @(*) begin
 	endcase
 end
 
+// The bit clock restarts when a character is loaded, so the start bit
+// lasts one full bit time and characters can follow each other with no gap.
 always @(posedge clk) begin
 	if (reset) begin
 		cnt <= 0;
 		bit_en <= 0;
 	end else begin
 		bit_en <= 0;
-		if (clk_en) begin
+		if (load)
+			cnt <= 1;
+		else if (clk_en) begin
 			cnt <= cnt + 1'd1;
 			case (clk_mult)
 				0: bit_en <= 1;
@@ -763,27 +769,25 @@ assign busy = bit_cnt != 0;
 assign tx = shift_reg[0];
 
 always @(posedge clk) begin
-	reg start_d;
-
 	if (reset) begin
 		bit_cnt <= 0;
 		start_d <= 0;
 		shift_reg[0] <= 1;
 	end else begin
 		start_d <= start;
-		if (start & ~start_d) begin
-			bit_cnt <= 4'd11 - wordlen + parity_en;
-			shift_reg <= { 1'b1, parity, tx_data, 1'b0, 1'b1 };
+		if (load) begin
+			// start bit, data, parity or stop, stop
+			bit_cnt <= 4'd10 - wordlen + parity_en;
+			shift_reg <= { 2'b11, parity, tx_data, 1'b0 };
 			case (wordlen)
-				1: shift_reg[10:9] <= {1'b1, parity};
-				2: shift_reg[10:8] <= {2'b11, parity};
-				3: shift_reg[10:7] <= {3'b111, parity};
+				1: shift_reg[9:8] <= {1'b1, parity};
+				2: shift_reg[9:7] <= {2'b11, parity};
+				3: shift_reg[9:6] <= {3'b111, parity};
 				default: ;
 			endcase
-		end
-		if (bit_en && bit_cnt != 0) begin
+		end else if (bit_en && bit_cnt != 0) begin
 			bit_cnt <= bit_cnt - 1'd1;
-			shift_reg <= { 1'b1, shift_reg[10:1] };
+			shift_reg <= { 1'b1, shift_reg[11:1] };
 		end
 	end
 end
