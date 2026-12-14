@@ -1,14 +1,17 @@
 # mc6809i loads its registers only when E or Q falls. Two such edges are at
-# least 8 clk_sys cycles apart, so paths between CPU registers get 4 cycles.
+# least 8 clk_sys cycles apart. DOut and RnW come from combinational logic,
+# but the devices use them only near the end of the E cycle. So paths from
+# the CPU registers get 4 clk_sys cycles.
 set cpu_regs [get_registers -nowarn {*|mc6809i:cpu|*}]
+set clk_sys_regs [get_registers -nowarn {emu:emu|*}]
 if {[get_collection_size $cpu_regs] > 0} {
-    set_multicycle_path -from $cpu_regs -to $cpu_regs -setup -end 4
-    set_multicycle_path -from $cpu_regs -to $cpu_regs -hold -end 3
+    set_multicycle_path -from $cpu_regs -to $clk_sys_regs -setup -end 4
+    set_multicycle_path -from $cpu_regs -to $clk_sys_regs -hold -end 3
 }
 
-# The CPU type changes only together with a reset of the machine.
-set cpu_type [get_registers -nowarn {*|cpu6309}]
-if {[get_collection_size $cpu_type] > 0 && [get_collection_size $cpu_regs] > 0} {
-    set_multicycle_path -from $cpu_type -to $cpu_regs -setup -end 4
-    set_multicycle_path -from $cpu_type -to $cpu_regs -hold -end 3
+# The OSD machine options change only together with a reset of the machine.
+set osd_regs [get_registers -nowarn {*|cpu6309 *|mpi_enabled *|ssfm_enabled *|disk_cart_enabled *|dragon64 *|dragon}]
+if {[get_collection_size $osd_regs] > 0 && [get_collection_size $cpu_regs] > 0} {
+    set_multicycle_path -from $osd_regs -to $cpu_regs -setup -end 4
+    set_multicycle_path -from $osd_regs -to $cpu_regs -hold -end 3
 }
